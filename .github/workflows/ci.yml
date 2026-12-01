@@ -130,6 +130,14 @@ jobs:
           if [ -f evals/model_benchmarks/results/rules/summary.md ]; then
             cat evals/model_benchmarks/results/rules/summary.md >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Backup, restore, retention and purge
+        # Backs up a seeded database, restores it into a fresh one (rebuilding
+        # the schema from the migrations, then migrating to head) and compares
+        # row counts and key records; scans the backup for credential material;
+        # runs retention twice; purges one application. docs/BACKUP_AND_RETENTION.md.
+        run: >-
+          pytest tests/migrations/test_backup_restore.py tests/unit/test_backup_format.py
+          tests/unit/test_retention.py tests/unit/test_purge.py -v
       - name: Unit tests
         run: pytest tests -v
       - name: Lint

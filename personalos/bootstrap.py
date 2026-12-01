@@ -17,6 +17,7 @@ from uuid import UUID
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from personalos.config import settings
+from personalos.domain.backups import BackupKeyMissing
 from personalos.domain.credentials import (
     CredentialExchangeFailed,
     CredentialReconnectRequired,
@@ -30,6 +31,7 @@ from personalos.domain.mailbox import MailboxScope
 from personalos.domain.models import ToolAuthorization
 from personalos.domain.outbound_email import EMAIL_ACTION_KINDS
 from personalos.domain.ownership import SYSTEM_ACCESS
+from personalos.domain.retention import RetentionClass, RetentionPolicy
 from personalos.domain.workflow import (
     WorkflowThread,
     application_transition_thread_id,
@@ -92,6 +94,12 @@ from personalos.persistence.application_lifecycle import (
 from personalos.persistence.approvals import ApprovalQueue
 from personalos.persistence.artifact_drafts import SqlArtifactDraftStore
 from personalos.persistence.audit_trail import AuditTrailStore
+from personalos.persistence.backups import (
+    BackupService,
+    decode_backup_key,
+    default_backup_dir,
+    generate_backup_key,
+)
 from personalos.persistence.checkpoint_conditions import SqlCheckpointConditionEvaluator
 from personalos.persistence.checkpointer import (
     SqlAlchemyCheckpointSaver,
@@ -121,9 +129,11 @@ from personalos.persistence.pending_checkpoints import (
     StorePendingCheckpointScheduler,
 )
 from personalos.persistence.policy_log import SqlPolicyDecisionLog
+from personalos.persistence.purge import DataPurger
 from personalos.persistence.recruiter_events import SqlRecruiterEventStore
 from personalos.persistence.reembedding import SqlReembedStore
 from personalos.persistence.reply_drafts import SqlReplyApplicationLookup, SqlReplyDraftStore
+from personalos.persistence.retention import RetentionSweeper
 from personalos.persistence.search_profiles import SqlSearchProfileStore
 from personalos.persistence.workflow_actions import WorkflowActionReader
 from personalos.persistence.workflow_commands import WORKFLOW_COMMAND_EVENT, WorkflowCommandQueue
@@ -1895,7 +1905,110 @@ def build_job_search_subgraph_runner(
     )
 
 
+# --- Backups, retention and purges ------------------------------------------
+#
+# docs/BACKUP_AND_RETENTION.md. The backup key is a secret like any other: it
+# lives in the secret store under BACKUP_KEY_REF and is handed to the backup
+# service as a callable, so persistence never imports the secret store.
+
+
+def load_backup_key(*, create: bool = False, store: SecretStore | None = None) -> bytes:
+    """The backup encryption key from the secret store; `create` makes one if there is none.
+
+    Only a backup creates the key. A restore or a verify that finds none
+    raises `BackupKeyMissing`, whose message says how to import it, rather
+    than inventing a key that could not decrypt anything.
+    """
+    from personalos.domain.redaction import default_redactor
+
+    store = store or build_secret_store()
+    ref = CredentialRef.parse(settings.backup_key_ref)
+    stored = store.get(ref)
+    if stored is None:
+        if not create:
+            raise BackupKeyMissing()
+        stored = SecretValue(generate_backup_key())
+        store.put(ref, stored)
+        logger.warning(
+            "created a backup encryption key in %s; export it with `personalos.cli backup key "
+            "export` and keep it off this machine, or the backups cannot be restored elsewhere",
+            ref,
+        )
+    default_redactor().register_secret(stored.reveal())
+    return decode_backup_key(stored.reveal())
+
+
+def import_backup_key(text: str, *, store: SecretStore | None = None) -> CredentialRef:
+    """Store a key exported from another machine, so its backups can be restored here."""
+    decode_backup_key(text)  # refuse a malformed key before overwriting anything
+    store = store or build_secret_store()
+    ref = CredentialRef.parse(settings.backup_key_ref)
+    store.put(ref, SecretValue(text.strip()))
+    return ref
+
+
+def build_backup_service(
+    *, directory: str | None = None, store: SecretStore | None = None
+) -> BackupService:
+    """The backups in BACKUP_DIR (or `directory`), of the DATABASE_URL database."""
+    return BackupService(
+        settings.database_url,
+        directory or settings.backup_dir.strip() or default_backup_dir(),
+        lambda: load_backup_key(create=True, store=store),
+        keep_daily=settings.backup_keep_daily,
+        keep_weekly=settings.backup_keep_weekly,
+    )
+
+
+def build_restore_service(
+    *, directory: str | None = None, store: SecretStore | None = None
+) -> BackupService:
+    """`build_backup_service`, for reading: a missing key is an error, not a new key."""
+    return BackupService(
+        settings.database_url,
+        directory or settings.backup_dir.strip() or default_backup_dir(),
+        lambda: load_backup_key(create=False, store=store),
+        keep_daily=settings.backup_keep_daily,
+        keep_weekly=settings.backup_keep_weekly,
+    )
+
+
+def retention_policy_from_settings() -> RetentionPolicy:
+    """The RETENTION_*_DAYS settings as a policy."""
+    return RetentionPolicy(
+        days={
+            RetentionClass.PROCESSED_EVENTS: settings.retention_processed_events_days,
+            RetentionClass.WORKFLOW_HISTORY: settings.retention_workflow_history_days,
+            RetentionClass.FAILED_PAYLOADS: settings.retention_failed_payloads_days,
+            RetentionClass.EMAIL_CONTENT: settings.retention_email_content_days,
+            RetentionClass.DRAFTS: settings.retention_drafts_days,
+            RetentionClass.RETIRED_EVIDENCE: settings.retention_retired_evidence_days,
+        }
+    )
+
+
+def build_retention_sweeper(
+    session_factory: Callable[[], object] = SessionLocal,
+    *,
+    policy: RetentionPolicy | None = None,
+) -> RetentionSweeper:
+    """The retention pass the worker schedules and `retention run` runs."""
+    return RetentionSweeper(session_factory, policy or retention_policy_from_settings())
+
+
+def build_data_purger(session_factory: Callable[[], object] = SessionLocal) -> DataPurger:
+    """What `personalos.cli purge` deletes through."""
+    return DataPurger(session_factory)
+
+
 __all__ = [
+    "build_backup_service",
+    "build_data_purger",
+    "build_restore_service",
+    "build_retention_sweeper",
+    "import_backup_key",
+    "load_backup_key",
+    "retention_policy_from_settings",
     "build_operational_state_reader",
     "build_local_api_token",
     "build_model_gateway",

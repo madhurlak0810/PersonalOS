@@ -141,7 +141,7 @@ concern):
 | **Lapsed-lease budget** | `attempts > max_attempts` dead-letters at claim | `MaxDeliver` + the `MAX_DELIVERIES` advisory | Adapter checks the delivery count on `XAUTOCLAIM` |
 | **Dead-letter / quarantine** | A status on the row, with `last_error`, `failed_at`, `workflow_id` | `msg.term()` + publish to a `…dlq` / `…quarantine` subject, with the error in headers. There is no native DLQ. | `XACK` + `XADD` to a `:dlq` / `:quarantine` stream |
 | **Ordering** | `(created_at, id)`. Contract FIFO holds. | Stream order per subject. Contract FIFO holds with `MaxAckPending=1`; larger values deliver concurrently. | Entry-id order. Contract FIFO holds; re-`XADD` retries reorder further. |
-| **Replay** | None. Dispatched rows stay in the table, but there is no API to replay them, and `event_log` is the durable history, not the outbox. | Yes: a new consumer with `DeliverPolicy` by sequence or time, within the stream's retention limits. | Yes: `XRANGE` or a new group from `0`, within `MAXLEN` / `MINID` trimming. |
+| **Replay** | None. Dispatched rows stay in the table until retention removes them (30 days by default, [BACKUP_AND_RETENTION.md](BACKUP_AND_RETENTION.md#retention)), but there is no API to replay them, and `event_log` is the durable history, not the outbox. | Yes: a new consumer with `DeliverPolicy` by sequence or time, within the stream's retention limits. | Yes: `XRANGE` or a new group from `0`, within `MAXLEN` / `MINID` trimming. |
 | **Durability of an acked publish** | Postgres commit | Replicated stream (`R3` recommended) | Depends on AOF `appendfsync`; the default `everysec` can lose about 1s of writes |
 | **Client style** | Sync (SQLAlchemy) | `nats-py` is asyncio-only | `redis-py` sync or async |
 

@@ -463,6 +463,12 @@ kept outside the repository, in a `0600` file
   same `SecretStore` interface: Docker secrets, plus a `0700` directory on a
   volume. The database still holds only the references. See
   [docs/CONTAINERS.md](docs/CONTAINERS.md#secrets-in-containers).
+- **Backups are encrypted and hold no secrets.** They are encrypted with
+  AES-256-GCM, under a key kept in the secret store, and written outside the
+  repository. Like the database they copy, they hold `cred://` references
+  only, so restoring on a new machine means connecting Google again. Export
+  the key, or the backups cannot be restored anywhere else. See
+  [docs/BACKUP_AND_RETENTION.md](docs/BACKUP_AND_RETENTION.md).
 - **The compose stack publishes only on `127.0.0.1`.** The API and UI are on
   loopback ports. PostgreSQL has no host port and sits on an internal network,
   with a password generated on first run. The API and worker run as non-root
@@ -524,13 +530,13 @@ PersonalOS/
 ├── personalos/                    # the application package
 │   ├── config.py                  # settings from the environment and .env
 │   ├── bootstrap.py               # composition root: wires every layer
-│   ├── cli.py                     # api, worker, db-init, ingest-resume, profile, approvals, ...
+│   ├── cli.py                     # api, worker, ingest-resume, profile, approvals, backup, purge, ...
 │   ├── domain/                    # entities, typed intents, errors, workflow ids; imports nothing internal
 │   ├── policy/                    # default-deny engine: allow / require_approval / deny
 │   ├── tools/                     # the tool gateway (the only way to a tool) and registry
 │   ├── executor/                  # runs approved intents: idempotency, retries, credential broker
 │   ├── graphs/                    # LangGraph Supervisor, Job Search and File subgraphs, node contracts
-│   ├── persistence/               # ORM, repositories, checkpointer, outbox, audit, leases
+│   ├── persistence/               # ORM, repositories, checkpointer, outbox, audit, leases, backups, retention
 │   ├── events/                    # event bus and the in-memory event transport
 │   ├── mcp/                       # MCP server base, manager, cache, gateway adapter
 │   ├── providers/                 # job board adapters: Greenhouse, Lever, Ashby, Workday (opt-in), and a fake
@@ -579,6 +585,7 @@ PersonalOS/
 ├── docs/
 │   ├── ARCHITECTURE_BOUNDARIES.md # layer ownership and enforced import rules
 │   ├── CONTAINERS.md              # images, compose, secrets in containers, volumes, reset
+│   ├── BACKUP_AND_RETENTION.md    # encrypted backups, restore, recovery objectives, retention, purge
 │   ├── METRICS.md                 # the metric catalog, labels, stall rules, dashboards
 │   ├── ALERTS.md                  # alert delivery and one runbook per alert
 │   ├── AUTHORIZATION.md           # scopes, system identities, actor-scoped stores
@@ -801,6 +808,10 @@ python -m personalos.cli stall-monitor [--once]
 python -m personalos.cli auth google [--enable CAPABILITY] [--status] [--revoke] [--json]
 python -m personalos.cli auth google-client [--from-json PATH]
 python -m personalos.cli mcp-google               # serve the Google MCP server on stdio
+python -m personalos.cli backup create|list|verify|rotate|restore   # docs/BACKUP_AND_RETENTION.md
+python -m personalos.cli backup key export|import
+python -m personalos.cli retention run [--dry-run]
+python -m personalos.cli purge application ID|email|all [--dry-run] [--yes]
 ```
 
 ### 11. Orchestration Graphs (`personalos/graphs/`)
@@ -1786,7 +1797,7 @@ CI fails if either file is stale.
 | `tests/unit` | Pure logic, API routes, stores, worker wiring and reliability |
 | `tests/graph_scenarios` | Whole-graph runs: approval interrupts, durable resume, recovery, idempotent mutations, tracing |
 | `tests/adversarial` | Prompt injection in postings, approval tampering, path traversal, permission escalation, hostile tool payloads |
-| `tests/migrations` | `alembic upgrade head` and downgrade against PostgreSQL |
+| `tests/migrations` | `alembic upgrade head` and downgrade against PostgreSQL; backup into a fresh database and restore, migrating to head |
 | `ui/tests` | The approvals inbox: the intent diff, decisions bound to `action_hash`, 409 handling without resubmission, inert rendering of untrusted text, token handling. The application board: refused moves show the allowed states and leave the card in place, effectful moves go through approval. Workflow progress: live step events, `Last-Event-ID` resumption without duplicates, the polling fallback, the approval prompt. Audit and failures: the approved-send chain in order, no retry on a policy denial, a reconnect prompt for provider-permanent failures, one retry call updating the card, unredacted credentials withheld |
 
 CI (`.github/workflows/ci.yml`) runs on pull requests and on `main`. It runs
@@ -1864,7 +1875,7 @@ These fill in the ports the worker reports as unbound at startup.
 | --- | --- | --- |
 | N1 | Container images and compose (done) | `docker compose up` starts the API, the worker, Postgres with pgvector, and a collector; see [docs/CONTAINERS.md](docs/CONTAINERS.md) |
 | N2 | Dashboards and alerts (done) | `docker compose --profile monitoring up` adds Prometheus, Alertmanager and Grafana with dashboards and alert rules as code; see [docs/METRICS.md](docs/METRICS.md) and [docs/ALERTS.md](docs/ALERTS.md) |
-| N3 | Backup and data retention | A scheduled Postgres backup, and a retention policy for the event log, traces and drafts |
+| N3 | Backup and data retention (done) | Encrypted, rotated backups the worker takes daily and `cli backup` takes and restores, with every restore migrating to head. Retention per data class, never the audit trail, and `cli purge`. See [docs/BACKUP_AND_RETENTION.md](docs/BACKUP_AND_RETENTION.md) |
 | N4 | Second event transport (optional) | A NATS JetStream or Redis Streams adapter passes the transport contract tests |
 
 ### Not yet in the backlog
@@ -1933,6 +1944,12 @@ Settings come from the environment, then `.env` in the working directory.
 | `GMAIL_INBOX_ACTOR` | `api` | Whose applications inbound mail is matched against, as `--actor` / `API_ACTOR`. |
 | `INTEGRATION_HEALTH_CHECK_SECONDS` | `300` | How often the worker health-checks every adapter. Results are at `GET /v1/integrations` and `GET /v1/failures/integrations`. |
 | `INTEGRATION_CIRCUIT_RETRY_SECONDS` | `60` | How long work that needs an integration that is down, or awaiting a reconnect, waits in its queue before it is looked at again. |
+| `BACKUP_DIR` | empty (`~/.local/share/personalos/backups`) | Where encrypted backups are written; inside the repository is refused. The compose stack uses the `personalos-backups` volume. |
+| `BACKUP_SCHEDULE_ENABLED` / `BACKUP_INTERVAL_SECONDS` | `false` / `86400` | The worker backs up when the newest backup is older than the interval. The compose stack turns it on. |
+| `BACKUP_KEEP_DAILY` / `BACKUP_KEEP_WEEKLY` | `7` / `4` | Rotation: the newest backup of each of the last N days and M weeks that have one. |
+| `BACKUP_KEY_REF` | `cred://backup/encryption-key` | Where the backup key is in the secret store. `backup key export` prints it. |
+| `RETENTION_ENABLED` / `RETENTION_SWEEP_SECONDS` | `true` / `86400` | The worker's daily retention sweep. |
+| `RETENTION_*_DAYS` | 30 to 180 | Days per data class (processed events, workflow history, failed payloads, email content, drafts, retired evidence); `0` keeps forever. See [docs/BACKUP_AND_RETENTION.md](docs/BACKUP_AND_RETENTION.md#retention). |
 | `REDIS_URL` | `redis://localhost:6379/0` | Optional MCP response cache. |
 
 ---
@@ -1943,5 +1960,6 @@ Settings come from the environment, then `.env` in the working directory.
 - [docs/ARCHITECTURE_BOUNDARIES.md](docs/ARCHITECTURE_BOUNDARIES.md): layer ownership and the dependency direction
 - [docs/EVENT_TRANSPORT.md](docs/EVENT_TRANSPORT.md): the outbox and how to replace it
 - [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md): scopes, system identities, actor-scoped stores and denial auditing
+- [docs/BACKUP_AND_RETENTION.md](docs/BACKUP_AND_RETENTION.md): backups, restore, recovery objectives, retention and purges
 - [evals/README.md](evals/README.md): the evaluation harness and model benchmarks
 - [GitHub Issues](https://github.com/madhurlak0810/PersonalOS/issues)

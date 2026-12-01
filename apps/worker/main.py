@@ -58,6 +58,7 @@ from apps.worker.workflow_runner import DurableWorkflowRunner
 from personalos.bootstrap import (
     build_application_lifecycle_store,
     build_approval_queue,
+    build_backup_service,
     build_calendar_subgraph_runner,
     build_checkpoint_condition_evaluator,
     build_communications_subgraph_runner,
@@ -66,6 +67,7 @@ from personalos.bootstrap import (
     build_integration_health_store,
     build_job_search_subgraph_runner,
     build_pending_checkpoint_store,
+    build_retention_sweeper,
     build_worker_command_queue,
     build_workflow_thread_registry,
     register_calendar_thread,
@@ -473,7 +475,7 @@ def build_scheduler(
     gate: HealthGate | None = None,
 ) -> Scheduler:
     """The sweeps a worker runs: follow-ups, stalled applications, approval expiry,
-    Gmail, and integration health.
+    Gmail, integration health, data retention and (when enabled) backups.
 
     The follow-up sweep is left out when no job search graph is wired, since a
     checkpoint it fired would have nothing to run on; the checkpoint stays
@@ -505,6 +507,7 @@ def build_scheduler(
             stalls.sweep,
         ),
     ]
+    sweeps.extend(_data_lifecycle_sweeps(session_factory))
     inbox = _gmail_inbox(session_factory)
     checks: list[HealthCheck] = list(graphs.health_checks)
     if inbox is not None:
@@ -548,6 +551,36 @@ def build_scheduler(
     # Health first, so every other sweep in a pass sees what it just found.
     sweeps.sort(key=lambda sweep: sweep.name != "integration_health")
     return Scheduler(sweeps)
+
+
+#: How often the worker looks at whether a backup is due. The backup itself is
+#: taken only when the newest one is older than BACKUP_INTERVAL_SECONDS, so a
+#: restarted worker does not take one on every start.
+BACKUP_CHECK_SECONDS = 3600
+
+
+def _data_lifecycle_sweeps(session_factory: Callable[[], Any]) -> list[ScheduledSweep]:
+    """Retention, and the scheduled backup when it is turned on (docs/BACKUP_AND_RETENTION.md)."""
+    sweeps = []
+    if settings.retention_enabled:
+        sweeps.append(
+            ScheduledSweep(
+                "data_retention",
+                settings.retention_sweep_seconds,
+                build_retention_sweeper(session_factory).sweep,
+            )
+        )
+    if settings.backup_schedule_enabled:
+        backups = build_backup_service()
+        interval = settings.backup_interval_seconds
+        sweeps.append(
+            ScheduledSweep(
+                "database_backup",
+                min(BACKUP_CHECK_SECONDS, interval),
+                lambda: backups.sweep(min_age_seconds=interval),
+            )
+        )
+    return sweeps
 
 
 def _gmail_inbox(session_factory: Callable[[], Any]) -> Any:

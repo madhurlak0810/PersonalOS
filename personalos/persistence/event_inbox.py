@@ -23,13 +23,15 @@ once rather than the first to run consuming it for both.
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Generic, TypeVar
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from personalos.domain.events import EventEnvelope
-from personalos.persistence.models import ConsumedEventModel
+from personalos.persistence.models import ConsumedEventModel, OutboxEventModel
 
 logger = logging.getLogger(__name__)
 
@@ -128,4 +130,36 @@ class IdempotentConsumer:
         return Consumption(applied=False)
 
 
-__all__ = ["Consumption", "Effect", "IdempotentConsumer"]
+# --- Retention and purges (docs/BACKUP_AND_RETENTION.md) ------------------------
+
+
+def forget_consumed_events(session: Session, before: datetime) -> int:
+    """Delete inbox rows recorded before `before` whose event can no longer be delivered.
+
+    A row stays while an outbox row with its dedupe key exists: that event can
+    still be handed out again, and this row is what makes it a no-op.
+    """
+    live = select(OutboxEventModel.dedupe_key).where(OutboxEventModel.dedupe_key.isnot(None))
+    return (
+        session.query(ConsumedEventModel)
+        .filter(ConsumedEventModel.consumed_at < before, ~ConsumedEventModel.dedupe_key.in_(live))
+        .delete(synchronize_session=False)
+    )
+
+
+def forget_consumed_events_of_type(session: Session, type_prefix: str) -> int:
+    """Delete every inbox row for events whose type starts with `type_prefix`."""
+    return (
+        session.query(ConsumedEventModel)
+        .filter(ConsumedEventModel.event_type.like(f"{type_prefix}%"))
+        .delete(synchronize_session=False)
+    )
+
+
+__all__ = [
+    "Consumption",
+    "Effect",
+    "IdempotentConsumer",
+    "forget_consumed_events",
+    "forget_consumed_events_of_type",
+]

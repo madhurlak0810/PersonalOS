@@ -72,11 +72,14 @@ ENV PATH=/opt/venv/bin:$PATH \
     SECRET_STORE_BACKEND=file \
     SECRET_STORE_DIR=/var/lib/personalos/secrets \
     SECRET_STORE_READ_ONLY_DIRS='["/run/secrets"]' \
+    BACKUP_DIR=/var/lib/personalos/backups \
     API_TOKEN_STORE=file \
     API_TOKEN_FILE=/var/lib/personalos/secrets/api-token \
     LOG_FORMAT=json
 
 # /var/lib/personalos/secrets is the writable secret store (0700).
+# /var/lib/personalos/backups is where encrypted database backups are written
+# (0700; docs/BACKUP_AND_RETENTION.md).
 # /var/lib/personalos/db is where the compose stack's `db-password` service
 # writes the generated database password; 0755 so a fresh volume mounted there
 # inherits it and the Postgres container's own user can read the password.
@@ -84,7 +87,7 @@ RUN groupadd --system --gid 10001 personalos \
     && useradd --system --uid 10001 --gid personalos \
         --home-dir /var/lib/personalos --no-create-home --shell /usr/sbin/nologin personalos \
     && install -d -o personalos -g personalos -m 0700 \
-        /var/lib/personalos /var/lib/personalos/secrets \
+        /var/lib/personalos /var/lib/personalos/secrets /var/lib/personalos/backups \
     && install -d -o personalos -g personalos -m 0755 /var/lib/personalos/db
 
 COPY --from=deps /opt/venv /opt/venv

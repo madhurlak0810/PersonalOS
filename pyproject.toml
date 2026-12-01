@@ -48,6 +48,8 @@ dependencies = [
     
     # Secrets: OS keychain access for long-lived credentials
     "keyring>=24.0",
+    # Backups are encrypted with AES-256-GCM (personalos.persistence.backups).
+    "cryptography>=42.0",
 
     # MCP
     "mcp>=0.1",
