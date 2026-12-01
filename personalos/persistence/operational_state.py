@@ -18,7 +18,9 @@ a stall alert must still fire when the worker is the thing that stopped.
 workflow is then:
 
 - **waiting on an approval** when its newest progress event is
-  `approval_requested` and no command for it is queued -- nobody has
+  `approval_requested`, or a thread of it still running has that as its own
+  newest event (a sub-thread a Supervisor step left at its approval), and no
+  command for it is queued -- nobody has
   answered yet, which is not a stall. It becomes **stalled
   (`approval_overdue`)** once the earliest expiry among the requests passed
   more than `approval_grace` ago: the worker's expiry sweep should have
@@ -90,6 +92,34 @@ def _earliest_expiry(payload: Any) -> datetime | None:
         if isinstance(request, dict) and (parsed := _parse_time(request.get("expires_at")))
     ]
     return min(expiries) if expiries else None
+
+
+#: How many of a workflow's newest progress events the stall check reads to
+#: find each running thread's newest one.
+_RECENT_EVENTS = 200
+
+
+def _waiting_on_approval(recent: list[Any], active_threads: set[str]) -> Any | None:
+    """The `approval_requested` event a workflow is waiting on, or `None`.
+
+    Waiting when the workflow's newest event is one, or when a thread still
+    running has one as its own newest event. The second is a sub-thread a
+    Supervisor step ran and left at its approval: the Supervisor's own thread
+    finishes after it, so the workflow's newest event is the Supervisor's.
+    """
+    requested = ProgressEventType.APPROVAL_REQUESTED.stored
+    if recent and recent[0].event_type == requested:
+        return recent[0]
+    seen: set[str] = set()
+    for event in recent:
+        payload = event.payload_json if isinstance(event.payload_json, dict) else {}
+        thread_id = payload.get("thread_id")
+        if not thread_id or thread_id in seen:
+            continue
+        seen.add(thread_id)
+        if thread_id in active_threads and event.event_type == requested:
+            return event
+    return None
 
 
 class OperationalStateReader:
@@ -193,9 +223,17 @@ class OperationalStateReader:
             )
             .distinct()
         }
+        active_threads: dict[UUID, set[str]] = {}
+        for workflow_id, thread_id in session.query(
+            WorkflowRunModel.workflow_id, WorkflowRunModel.thread_id
+        ).filter(
+            WorkflowRunModel.workflow_id.in_(ids),
+            WorkflowRunModel.status.in_(_ACTIVE_RUN_STATUSES),
+        ):
+            active_threads.setdefault(workflow_id, set()).add(thread_id)
         stalled: list[StalledWorkflow] = []
         for workflow_id in ids:
-            latest = (
+            recent = (
                 session.query(
                     EventLogModel.event_type,
                     EventLogModel.occurred_at,
@@ -206,15 +244,14 @@ class OperationalStateReader:
                     EventLogModel.aggregate_id == workflow_id,
                 )
                 .order_by(EventLogModel.occurred_at.desc(), EventLogModel.id.desc())
-                .first()
+                .limit(_RECENT_EVENTS)
+                .all()
             )
+            latest = recent[0] if recent else None
             queued_at = commands.get(workflow_id)
-            if (
-                latest is not None
-                and latest.event_type == ProgressEventType.APPROVAL_REQUESTED.stored
-                and queued_at is None
-            ):
-                expiry = _earliest_expiry(latest.payload_json)
+            waiting = _waiting_on_approval(recent, active_threads.get(workflow_id, set()))
+            if waiting is not None and queued_at is None:
+                expiry = _earliest_expiry(waiting.payload_json)
                 if expiry is not None and now - expiry > self.approval_grace:
                     stalled.append(
                         StalledWorkflow(

@@ -80,6 +80,7 @@ from personalos.config import settings
 from personalos.domain.errors import PortNotConfigured, ValidationFailed
 from personalos.domain.event_transport import FailureOutcome
 from personalos.domain.health import GMAIL, HealthCheck
+from personalos.domain.progress import ProgressEventType, approval_requested_data
 from personalos.domain.workflow import JOB_SEARCH_THREAD_NAMESPACE, WorkflowCommandKind
 from personalos.observability import metrics
 from personalos.observability.metrics import Metric, RetrySource, WorkflowOutcome
@@ -95,6 +96,7 @@ from personalos.persistence.checkpointer import (
 from personalos.persistence.database import SessionLocal
 from personalos.persistence.leases import DEFAULT_LEASE_TTL_SECONDS
 from personalos.persistence.workflow_commands import WorkflowCommandQueue
+from personalos.persistence.workflow_progress import WorkflowProgressLog
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +132,39 @@ class WorkerGraphs:
 
 #: Composes a worker's graphs over one database.
 GraphFactory = Callable[[Callable[[], Any]], WorkerGraphs]
+
+
+def note_paused_subthread(
+    registry: WorkflowThreadRegistry, thread: Any, stored: Any, correlation_id: Any
+) -> None:
+    """Record `approval_requested` for each interrupt a Supervisor step left a sub-thread at.
+
+    A sub-thread is run from inside the Supervisor's step, not by a
+    `DurableWorkflowRunner`, so nothing watched its stream: without this its
+    approval leaves no progress event. The progress stream would then not show
+    it, and the stall check (`OperationalStateReader`), which tells a workflow
+    waiting on a person from a stalled one by that event, would report a
+    workflow parked at its approval as stalled until it was answered.
+    """
+    progress = WorkflowProgressLog(registry.session_factory)
+    for task in getattr(stored, "tasks", None) or ():
+        for interrupt in getattr(task, "interrupts", None) or ():
+            try:
+                progress.record(
+                    thread.workflow_id,
+                    ProgressEventType.APPROVAL_REQUESTED,
+                    thread_id=thread.thread_id,
+                    correlation_id=correlation_id,
+                    data=approval_requested_data(
+                        step=getattr(task, "name", None),
+                        interrupt_id=getattr(interrupt, "id", None),
+                        value=getattr(interrupt, "value", None),
+                    ),
+                )
+            except Exception:
+                logger.exception(
+                    "progress log refused approval_requested for thread '%s'", thread.thread_id
+                )
 
 
 class WorkflowScopedJobSubgraph:
@@ -206,6 +241,8 @@ class WorkflowScopedJobSubgraph:
         stored = await self.subgraph.aget_state(thread.config())
         if not stored.next:
             self.registry.mark_status(thread.thread_id, RUN_STATUS_COMPLETED, finished=True)
+        else:
+            note_paused_subthread(self.registry, thread, stored, correlation_id)
         return result
 
 
@@ -262,6 +299,8 @@ class WorkflowScopedFileSubgraph:
         stored = await self.subgraph.aget_state(thread.config())
         if not stored.next:
             self.registry.mark_status(thread.thread_id, RUN_STATUS_COMPLETED, finished=True)
+        else:
+            note_paused_subthread(self.registry, thread, stored, correlation_id)
         return result
 
 
@@ -320,6 +359,8 @@ class WorkflowScopedCommunicationsSubgraph:
         stored = await self.subgraph.aget_state(thread.config())
         if not stored.next:
             self.registry.mark_status(thread.thread_id, RUN_STATUS_COMPLETED, finished=True)
+        else:
+            note_paused_subthread(self.registry, thread, stored, correlation_id)
         return result
 
 
@@ -378,6 +419,8 @@ class WorkflowScopedCalendarSubgraph:
         stored = await self.subgraph.aget_state(thread.config())
         if not stored.next:
             self.registry.mark_status(thread.thread_id, RUN_STATUS_COMPLETED, finished=True)
+        else:
+            note_paused_subthread(self.registry, thread, stored, correlation_id)
         return result
 
 
