@@ -58,6 +58,7 @@ from apps.worker.workflow_runner import DurableWorkflowRunner
 from personalos.bootstrap import (
     build_application_lifecycle_store,
     build_approval_queue,
+    build_backup_service,
     build_calendar_subgraph_runner,
     build_checkpoint_condition_evaluator,
     build_communications_subgraph_runner,
@@ -66,6 +67,7 @@ from personalos.bootstrap import (
     build_integration_health_store,
     build_job_search_subgraph_runner,
     build_pending_checkpoint_store,
+    build_retention_sweeper,
     build_worker_command_queue,
     build_workflow_thread_registry,
     register_calendar_thread,
@@ -78,6 +80,7 @@ from personalos.config import settings
 from personalos.domain.errors import PortNotConfigured, ValidationFailed
 from personalos.domain.event_transport import FailureOutcome
 from personalos.domain.health import GMAIL, HealthCheck
+from personalos.domain.progress import ProgressEventType, approval_requested_data
 from personalos.domain.workflow import JOB_SEARCH_THREAD_NAMESPACE, WorkflowCommandKind
 from personalos.observability import metrics
 from personalos.observability.metrics import Metric, RetrySource, WorkflowOutcome
@@ -93,6 +96,7 @@ from personalos.persistence.checkpointer import (
 from personalos.persistence.database import SessionLocal
 from personalos.persistence.leases import DEFAULT_LEASE_TTL_SECONDS
 from personalos.persistence.workflow_commands import WorkflowCommandQueue
+from personalos.persistence.workflow_progress import WorkflowProgressLog
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +132,39 @@ class WorkerGraphs:
 
 #: Composes a worker's graphs over one database.
 GraphFactory = Callable[[Callable[[], Any]], WorkerGraphs]
+
+
+def note_paused_subthread(
+    registry: WorkflowThreadRegistry, thread: Any, stored: Any, correlation_id: Any
+) -> None:
+    """Record `approval_requested` for each interrupt a Supervisor step left a sub-thread at.
+
+    A sub-thread is run from inside the Supervisor's step, not by a
+    `DurableWorkflowRunner`, so nothing watched its stream: without this its
+    approval leaves no progress event. The progress stream would then not show
+    it, and the stall check (`OperationalStateReader`), which tells a workflow
+    waiting on a person from a stalled one by that event, would report a
+    workflow parked at its approval as stalled until it was answered.
+    """
+    progress = WorkflowProgressLog(registry.session_factory)
+    for task in getattr(stored, "tasks", None) or ():
+        for interrupt in getattr(task, "interrupts", None) or ():
+            try:
+                progress.record(
+                    thread.workflow_id,
+                    ProgressEventType.APPROVAL_REQUESTED,
+                    thread_id=thread.thread_id,
+                    correlation_id=correlation_id,
+                    data=approval_requested_data(
+                        step=getattr(task, "name", None),
+                        interrupt_id=getattr(interrupt, "id", None),
+                        value=getattr(interrupt, "value", None),
+                    ),
+                )
+            except Exception:
+                logger.exception(
+                    "progress log refused approval_requested for thread '%s'", thread.thread_id
+                )
 
 
 class WorkflowScopedJobSubgraph:
@@ -204,6 +241,8 @@ class WorkflowScopedJobSubgraph:
         stored = await self.subgraph.aget_state(thread.config())
         if not stored.next:
             self.registry.mark_status(thread.thread_id, RUN_STATUS_COMPLETED, finished=True)
+        else:
+            note_paused_subthread(self.registry, thread, stored, correlation_id)
         return result
 
 
@@ -260,6 +299,8 @@ class WorkflowScopedFileSubgraph:
         stored = await self.subgraph.aget_state(thread.config())
         if not stored.next:
             self.registry.mark_status(thread.thread_id, RUN_STATUS_COMPLETED, finished=True)
+        else:
+            note_paused_subthread(self.registry, thread, stored, correlation_id)
         return result
 
 
@@ -318,6 +359,8 @@ class WorkflowScopedCommunicationsSubgraph:
         stored = await self.subgraph.aget_state(thread.config())
         if not stored.next:
             self.registry.mark_status(thread.thread_id, RUN_STATUS_COMPLETED, finished=True)
+        else:
+            note_paused_subthread(self.registry, thread, stored, correlation_id)
         return result
 
 
@@ -376,6 +419,8 @@ class WorkflowScopedCalendarSubgraph:
         stored = await self.subgraph.aget_state(thread.config())
         if not stored.next:
             self.registry.mark_status(thread.thread_id, RUN_STATUS_COMPLETED, finished=True)
+        else:
+            note_paused_subthread(self.registry, thread, stored, correlation_id)
         return result
 
 
@@ -473,7 +518,7 @@ def build_scheduler(
     gate: HealthGate | None = None,
 ) -> Scheduler:
     """The sweeps a worker runs: follow-ups, stalled applications, approval expiry,
-    Gmail, and integration health.
+    Gmail, integration health, data retention and (when enabled) backups.
 
     The follow-up sweep is left out when no job search graph is wired, since a
     checkpoint it fired would have nothing to run on; the checkpoint stays
@@ -505,6 +550,7 @@ def build_scheduler(
             stalls.sweep,
         ),
     ]
+    sweeps.extend(_data_lifecycle_sweeps(session_factory))
     inbox = _gmail_inbox(session_factory)
     checks: list[HealthCheck] = list(graphs.health_checks)
     if inbox is not None:
@@ -548,6 +594,36 @@ def build_scheduler(
     # Health first, so every other sweep in a pass sees what it just found.
     sweeps.sort(key=lambda sweep: sweep.name != "integration_health")
     return Scheduler(sweeps)
+
+
+#: How often the worker looks at whether a backup is due. The backup itself is
+#: taken only when the newest one is older than BACKUP_INTERVAL_SECONDS, so a
+#: restarted worker does not take one on every start.
+BACKUP_CHECK_SECONDS = 3600
+
+
+def _data_lifecycle_sweeps(session_factory: Callable[[], Any]) -> list[ScheduledSweep]:
+    """Retention, and the scheduled backup when it is turned on (docs/BACKUP_AND_RETENTION.md)."""
+    sweeps = []
+    if settings.retention_enabled:
+        sweeps.append(
+            ScheduledSweep(
+                "data_retention",
+                settings.retention_sweep_seconds,
+                build_retention_sweeper(session_factory).sweep,
+            )
+        )
+    if settings.backup_schedule_enabled:
+        backups = build_backup_service()
+        interval = settings.backup_interval_seconds
+        sweeps.append(
+            ScheduledSweep(
+                "database_backup",
+                min(BACKUP_CHECK_SECONDS, interval),
+                lambda: backups.sweep(min_age_seconds=interval),
+            )
+        )
+    return sweeps
 
 
 def _gmail_inbox(session_factory: Callable[[], Any]) -> Any:

@@ -278,6 +278,36 @@ class Settings(BaseSettings):
     worker_heartbeat_file: str = ""
     worker_heartbeat_seconds: float = 10.0
 
+    # Backups (docs/BACKUP_AND_RETENTION.md). Encrypted logical backups of the
+    # database, written to BACKUP_DIR -- never inside the repository; empty
+    # means $XDG_DATA_HOME/personalos/backups (~/.local/share/...). The key is
+    # in the secret store under `backup_key_ref`, created by the first backup;
+    # keep a copy off this machine (`personalos.cli backup key export`).
+    # Rotation keeps the newest backup of each of the last BACKUP_KEEP_DAILY
+    # days and BACKUP_KEEP_WEEKLY weeks that have one.
+    backup_dir: str = ""
+    backup_key_ref: str = "cred://backup/encryption-key"
+    backup_keep_daily: int = 7
+    backup_keep_weekly: int = 4
+    # The worker takes a backup when the newest is older than
+    # BACKUP_INTERVAL_SECONDS. Off by default for a local checkout (it creates
+    # a key in the keychain); the compose stack turns it on.
+    backup_schedule_enabled: bool = False
+    backup_interval_seconds: int = 86400
+
+    # Retention (docs/BACKUP_AND_RETENTION.md). Days each class of data is
+    # kept before the worker's daily sweep removes it; 0 keeps it forever.
+    # The audit trail is never removed, and neither is evidence a remaining
+    # draft cites. `personalos.cli retention run --dry-run` shows what is due.
+    retention_enabled: bool = True
+    retention_sweep_seconds: int = 86400
+    retention_processed_events_days: int = 30
+    retention_workflow_history_days: int = 90
+    retention_failed_payloads_days: int = 90
+    retention_email_content_days: int = 30
+    retention_drafts_days: int = 180
+    retention_retired_evidence_days: int = 30
+
     # Credentials. These name *where* secrets are, never the secrets: refresh
     # tokens, API keys and the OAuth client secret live in the OS keychain
     # under `secret_store_service`, filed by credential reference.

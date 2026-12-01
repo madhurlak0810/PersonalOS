@@ -1445,8 +1445,12 @@ class MailboxCursorModel(Base):
 #
 # `event_log` is the durable, append-only history of domain events, distinct
 # from `outbox_events`: outbox rows are deleted/dispatched-and-forgotten once
-# relayed, while event_log rows are never updated or deleted, only ever
-# inserted. `EventLogRepository` exposes no update or delete method.
+# relayed, while event_log rows are never updated, only ever inserted.
+# `EventLogRepository` exposes no update or delete method. The only deletions
+# are deliberate: retention removes the progress events of workflows with
+# nothing running once they are old enough, and a purge removes an
+# application's events with it (docs/BACKUP_AND_RETENTION.md). An
+# application's lifecycle events are never removed by retention.
 #
 # `application_status_view` is a mutable projection recomputed from
 # `event_log` -- the current-status read surface for an application, rebuilt
@@ -1561,7 +1565,9 @@ class EventLogModel(Base):
     No repository method updates or deletes a row here -- `EventLogRepository`
     only ever inserts and reads, matching `AuditEventModel`'s append-only
     contract but scoped to domain events feeding projections rather than the
-    security/compliance audit trail.
+    security/compliance audit trail. Unlike the audit trail, old workflow
+    progress events are removed by retention, and a purge removes what it
+    covers (`personalos.persistence.retention`, `personalos.persistence.purge`).
     """
 
     __tablename__ = "event_log"

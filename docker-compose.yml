@@ -4,7 +4,8 @@
 #   db-password     one-shot: generates the database password on first run
 #   migrate         one-shot: `alembic upgrade head`; the API and worker wait for it
 #   api             the API, published on 127.0.0.1 only
-#   worker          workflow runs, outbox delivery, scheduled sweeps
+#   worker          workflow runs, outbox delivery, scheduled sweeps, the daily
+#                   encrypted backup and data retention (docs/BACKUP_AND_RETENTION.md)
 #   otel-collector  receives the API's and worker's traces (internal only)
 #   ollama          optional, `--profile ollama`: local models and embeddings
 #   ui              optional, `--profile ui`: the operator UI, on 127.0.0.1 only
@@ -22,9 +23,17 @@
 # Host ports and image tags can be changed with environment variables named
 # PERSONALOS_* (prefixed so a quick-start `.env` cannot change them by
 # accident): PERSONALOS_API_PORT, PERSONALOS_UI_PORT, PERSONALOS_GRAFANA_PORT,
-# PERSONALOS_IMAGE_TAG, PERSONALOS_ALERTMANAGER_CONFIG.
+# PERSONALOS_IMAGE_TAG, PERSONALOS_ALERTMANAGER_CONFIG, PERSONALOS_BACKUP_DIR.
 
 name: personalos
+
+# Container logs rotate: at most 5 files of 10 MB per container, so the
+# stack's own logs cannot grow without bound (docs/BACKUP_AND_RETENTION.md).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
 
 x-hardening: &hardening
   read_only: true
@@ -32,6 +41,7 @@ x-hardening: &hardening
   security_opt: ["no-new-privileges:true"]
   tmpfs:
     - /tmp:size=64m,mode=1777
+  logging: *logging
 
 x-app: &app
   <<: *hardening
@@ -53,9 +63,14 @@ x-app: &app
     API_TOKEN_FILE: /var/lib/personalos/secrets/api-token
     API_HOST: 0.0.0.0
     API_PORT: "8000"
+    BACKUP_DIR: /var/lib/personalos/backups
   volumes:
     - personalos-secrets:/var/lib/personalos/secrets
     - db-password:/run/personalos-db:ro
+    # Encrypted backups. A named volume by default; set PERSONALOS_BACKUP_DIR
+    # to a host directory (outside the repository, writable by uid 10001) to
+    # have them land somewhere you copy off the machine.
+    - ${PERSONALOS_BACKUP_DIR:-personalos-backups}:/var/lib/personalos/backups
   networks: [backend, egress]
 
 services:
@@ -93,6 +108,7 @@ services:
   postgres:
     image: pgvector/pgvector:0.8.1-pg16@sha256:33198da2828a14c30348d2ccb4750833d5ed9a44c88d840a0e523d7417120337
     restart: unless-stopped
+    logging: *logging
     read_only: true
     security_opt: ["no-new-privileges:true"]
     tmpfs:
@@ -180,6 +196,7 @@ services:
     profiles: [ollama]
     image: ollama/ollama:0.12.10@sha256:e8c3d1f6ad16323bc40dc63eff0701d4fc32113f75a86b54b3e836eef8290de6
     restart: unless-stopped
+    logging: *logging
     security_opt: ["no-new-privileges:true"]
     volumes:
       - ollama-models:/root/.ollama
@@ -334,10 +351,12 @@ networks:
   egress: {}
 
 volumes:
-  # Reset everything: `docker compose down -v` (docs/CONTAINERS.md).
+  # Reset everything: `docker compose down -v` (docs/CONTAINERS.md). That
+  # includes `personalos-backups`: copy backups off first.
   postgres-data:
   db-password:
   personalos-secrets:
+  personalos-backups:
   ollama-models:
   prometheus-data:
   alertmanager-data:

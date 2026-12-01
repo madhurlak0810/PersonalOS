@@ -356,3 +356,59 @@ def test_the_profile_store_falls_back_to_an_empty_profile(factory):
 
     assert profile.user_id == user_id
     assert profile.target_roles == ()
+
+
+def test_a_job_search_parked_at_its_approval_is_waiting_not_stalled(factory, tmp_path, monkeypatch):
+    """The Supervisor runs the job search on a sub-thread, which parks at the approval.
+
+    Its `approval_requested` must reach the progress log, or the stall check
+    reports the workflow stalled for as long as nobody answers -- what
+    `scripts/smoke_observability.py` caught: `WorkflowStalled` never cleared.
+    """
+    from datetime import datetime, timedelta
+
+    from personalos.bootstrap import build_event_outbox, build_workflow_command_queue
+    from personalos.domain.operational_state import StallReason
+    from personalos.domain.progress import ProgressEventType
+    from personalos.domain.search_profiles import CandidateProfileInput
+    from personalos.persistence.models import EventLogModel
+    from personalos.persistence.operational_state import OperationalStateReader
+
+    monkeypatch.setattr(bootstrap.settings, "embedding_provider", "hashing")
+    root = evidence_ingestion.allowed_root(tmp_path)
+    asyncio.run(evidence_ingestion.ingestor(root, factory).ingest(fakes.USER_ID, "resume.md"))
+    profile = Path(__file__).resolve().parents[2] / "docs" / "quickstart" / "profile.json"
+    SqlSearchProfileStore(factory).create(
+        fakes.USER_ID,
+        CandidateProfileInput.model_validate_json(profile.read_text()),
+        display_name="candidate",
+    )
+    client = _client(factory)
+    queued = _chat(client)
+    _run_worker_until_settled(factory, fake_providers.build_worker_graphs(factory))
+    assert client.get(f"/v1/workflows/{queued['workflow_id']}").json()["status"] == "waiting"
+
+    session = factory()
+    try:
+        recorded = {
+            event_type
+            for (event_type,) in session.query(EventLogModel.event_type).filter(
+                EventLogModel.aggregate_id == UUID(queued["workflow_id"])
+            )
+        }
+    finally:
+        session.close()
+    assert ProgressEventType.APPROVAL_REQUESTED.stored in recorded
+
+    state = OperationalStateReader(
+        factory,
+        outbox=build_event_outbox(factory),
+        commands=build_workflow_command_queue(factory),
+        stall_after=timedelta(minutes=1),
+        approval_grace=timedelta(minutes=5),
+    )
+    # Waiting on a person, however long, inside the approval's window: not a stall.
+    assert state.snapshot(now=datetime.utcnow() + timedelta(hours=1)).stalled == ()
+    # Past the approval's expiry with no sweep: stalled, as an overdue approval.
+    [overdue] = state.snapshot(now=datetime.utcnow() + timedelta(days=30)).stalled
+    assert overdue.reason is StallReason.APPROVAL_OVERDUE

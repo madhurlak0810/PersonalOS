@@ -44,7 +44,19 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    """Run migrations against a live database connection."""
+    """Run migrations against a live database connection.
+
+    A caller that passes its own connection in `config.attributes["connection"]`
+    (`personalos.persistence.backups.migrate`, restoring into a database other
+    than DATABASE_URL's) has the migrations run on that connection instead.
+    """
+    given = config.attributes.get("connection")
+    if given is not None:
+        context.configure(connection=given, target_metadata=target_metadata)
+        with context.begin_transaction():
+            context.run_migrations()
+        return
+
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",

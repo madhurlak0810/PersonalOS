@@ -21,3 +21,7 @@ evals/model_benchmarks/results/
 ui/node_modules/
 ui/dist/
 ui/.vite/
+
+# Database backups belong outside the repository (BACKUP_DIR); never commit one.
+*.pobak
+*.pobak.partial

@@ -613,5 +613,340 @@ def inbox_poll():
     click.echo(json.dumps(dataclasses.asdict(result), indent=2))
 
 
+# --- Backups, retention and purges ---------------------------------------------
+#
+# docs/BACKUP_AND_RETENTION.md. Backups are encrypted with a key kept in the
+# secret store, never in the database or the backup; restoring on another
+# machine needs that key (`backup key export` / `import`) and a fresh Google
+# connection (`auth google`), since the database holds only references.
+
+
+def _print_json(value) -> None:
+    import json
+
+    click.echo(json.dumps(value, indent=2, default=str))
+
+
+@cli.group()
+def backup():
+    """Create, list, verify and restore encrypted database backups."""
+
+
+@backup.command("create")
+@click.option("--no-rotate", is_flag=True, help="Keep every older backup this time.")
+def backup_create(no_rotate: bool):
+    """Back up the database now, then rotate (keep BACKUP_KEEP_DAILY / _WEEKLY).
+
+    The backup is read back and decrypted before it is listed. Rows that look
+    like credential material are reported by table and row number.
+    """
+    from personalos.bootstrap import build_backup_service
+
+    service = _profile_call(build_backup_service)
+    created = _profile_call(lambda: service.create(rotate=not no_rotate))
+    _print_json(created.as_dict())
+    if created.credential_findings:
+        click.echo(
+            f"Warning: {len(created.credential_findings)} row(s) look like credential "
+            "material; see docs/BACKUP_AND_RETENTION.md.",
+            err=True,
+        )
+
+
+@backup.command("list")
+@click.option("--json", "as_json", is_flag=True, help="Print JSON.")
+def backup_list(as_json: bool):
+    """List the backups in BACKUP_DIR, newest first, and which ones rotation keeps."""
+    from personalos.bootstrap import build_restore_service
+    from personalos.domain.backups import plan_rotation
+
+    service = _profile_call(build_restore_service)
+    backups = service.list()
+    plan = plan_rotation(
+        {info.name: info.created_at for info in backups},
+        keep_daily=service.keep_daily,
+        keep_weekly=service.keep_weekly,
+    )
+    rows = [
+        {
+            "name": info.name,
+            "created_at": info.created_at.isoformat() + "Z",
+            "size_bytes": info.size_bytes,
+            "alembic_revision": info.alembic_revision,
+            "kept_as": [reason.value for reason in plan.keep.get(info.name, ())],
+        }
+        for info in backups
+    ]
+    if as_json:
+        _print_json({"directory": str(service.directory), "backups": rows})
+        return
+    click.echo(f"Backups in {service.directory}:")
+    if not rows:
+        click.echo("  (none)")
+    for row in rows:
+        kept = ", ".join(row["kept_as"]) or "next rotation removes it"
+        click.echo(
+            f"  {row['name']}  {row['size_bytes']:>12,} bytes  "
+            f"rev {row['alembic_revision'] or '?'}  [{kept}]"
+        )
+
+
+@backup.command("verify")
+@click.argument("backup_name", default="latest")
+def backup_verify(backup_name: str):
+    """Decrypt a whole backup, check its row counts, and scan it for credentials.
+
+    BACKUP_NAME is a file in BACKUP_DIR, a path, or `latest`. Exits non-zero
+    if anything that looks like credential material is found.
+    """
+    from personalos.bootstrap import build_restore_service
+
+    service = _profile_call(build_restore_service)
+    contents = _profile_call(lambda: service.verify(backup_name))
+    _print_json(
+        {
+            "backup": backup_name,
+            "alembic_revision": contents.trailer.get("alembic_revision"),
+            "tables": len(contents.row_counts),
+            "rows": sum(contents.row_counts.values()),
+            "credential_findings": [
+                {"table": table, "row": row} for table, row in contents.credential_findings
+            ],
+        }
+    )
+    if contents.credential_findings:
+        raise click.ClickException("the backup has rows that look like credential material")
+
+
+@backup.command("restore")
+@click.argument("backup_name")
+@click.option(
+    "--database-url",
+    default=None,
+    help="Restore into this database instead of DATABASE_URL's.",
+)
+@click.option("--replace", is_flag=True, help="Drop the target's tables first.")
+@click.option(
+    "--no-safety-backup",
+    is_flag=True,
+    help="With --replace: do not back up the database being replaced first.",
+)
+@click.option("--yes", is_flag=True, help="Do not ask for confirmation.")
+def backup_restore(
+    backup_name: str, database_url: str | None, replace: bool, no_safety_backup: bool, yes: bool
+):
+    """Restore BACKUP_NAME (a file in BACKUP_DIR, a path, or `latest`), then migrate to head.
+
+    Stop the API and worker first. The target must be empty unless --replace,
+    which backs the current database up before dropping it. The schema is
+    rebuilt from the migrations, the rows are loaded and counted, and the
+    database is migrated to head -- the check that the migrations apply to the
+    restored data. Afterwards reconnect Google (`auth google`): the backup
+    holds only credential references, and the keychain they point to is this
+    machine's.
+    """
+    from personalos.bootstrap import build_restore_service
+
+    service = _profile_call(build_restore_service)
+    if replace and not yes:
+        click.confirm(
+            "This drops every table in the target database before restoring. Continue?",
+            abort=True,
+        )
+    report = _profile_call(
+        lambda: service.restore(
+            backup_name,
+            target_url=database_url,
+            replace=replace,
+            safety_backup=not no_safety_backup,
+        )
+    )
+    _print_json(report.as_dict())
+    click.echo(
+        "Restored. Connect Google again (`python -m personalos.cli auth google`) if this "
+        "is a new machine: credentials are never in a backup.",
+        err=True,
+    )
+
+
+@backup.command("rotate")
+@click.option("--dry-run", is_flag=True, help="Say what would be removed; remove nothing.")
+def backup_rotate(dry_run: bool):
+    """Apply the rotation now: keep BACKUP_KEEP_DAILY days and BACKUP_KEEP_WEEKLY weeks."""
+    from personalos.bootstrap import build_restore_service
+
+    plan = _profile_call(build_restore_service).rotate(dry_run=dry_run)
+    _print_json(
+        {
+            "dry_run": dry_run,
+            "kept": {name: [r.value for r in reasons] for name, reasons in plan.keep.items()},
+            "removed": list(plan.delete),
+        }
+    )
+
+
+@backup.group("key")
+def backup_key():
+    """Export or import the backup encryption key."""
+
+
+@backup_key.command("export")
+def backup_key_export():
+    """Print the backup key. Keep it somewhere safe that is not this machine.
+
+    Without it, no backup can be restored. Only the key goes to stdout.
+    """
+    import base64
+
+    from personalos.bootstrap import load_backup_key
+
+    key = _profile_call(lambda: load_backup_key(create=True))
+    click.echo(
+        "This key decrypts every backup. Store it in a password manager, not next to them.",
+        err=True,
+    )
+    click.echo(base64.urlsafe_b64encode(key).decode("ascii"))
+
+
+@backup_key.command("import")
+@click.option("--force", is_flag=True, help="Replace a key that is already stored.")
+def backup_key_import(force: bool):
+    """Store a backup key exported from another machine (read from a hidden prompt)."""
+    from personalos.bootstrap import import_backup_key, load_backup_key
+    from personalos.domain.backups import BackupKeyMissing
+
+    try:
+        load_backup_key(create=False)
+        exists = True
+    except BackupKeyMissing:
+        exists = False
+    if exists and not force:
+        raise click.ClickException(
+            "a backup key is already stored; --force replaces it (backups made with it "
+            "will then need it re-imported to be restored)"
+        )
+    text = click.prompt("Backup key", hide_input=True)
+    ref = _profile_call(lambda: import_backup_key(text))
+    click.echo(f"Stored the backup key at {ref}.")
+
+
+@cli.group()
+def retention():
+    """Apply the data retention policy (RETENTION_*_DAYS)."""
+
+
+@retention.command("run")
+@click.option("--dry-run", is_flag=True, help="Count what has expired; remove nothing.")
+def retention_run(dry_run: bool):
+    """Remove what has expired now, exactly as the worker's daily sweep does.
+
+    Never removes the audit trail, or evidence a remaining draft cites.
+    """
+    from personalos.bootstrap import build_retention_sweeper
+
+    report = _profile_call(lambda: build_retention_sweeper().run(dry_run=dry_run))
+    _print_json(report.as_dict())
+
+
+@cli.group()
+def purge():
+    """Delete your own data on purpose: one application, all email data, or everything.
+
+    Each shows what it would remove and asks you to confirm. The audit trail
+    records that a purge happened, its scope and who ran it, never what it removed.
+    """
+
+
+_purge_actor_option = click.option(
+    "--actor",
+    "actor_id",
+    default=None,
+    help="Whose data: API_ACTOR by default.",
+)
+_purge_yes_option = click.option("--yes", is_flag=True, help="Do not ask for confirmation.")
+_purge_dry_run_option = click.option(
+    "--dry-run", is_flag=True, help="Show what would be removed; remove nothing."
+)
+
+
+def _run_purge(scope, *, actor_id: str | None, yes: bool, dry_run: bool, application_id=None):
+    from personalos.bootstrap import build_data_purger
+    from personalos.domain.search_profiles import actor_user_id
+
+    actor = actor_id or settings.api_actor
+    user_id = actor_user_id(actor)
+    purger = build_data_purger()
+    preview = _profile_call(
+        lambda: purger.preview(scope, user_id=user_id, application_id=application_id)
+    )
+    if dry_run:
+        _print_json(preview.as_dict())
+        return
+    click.echo(f"This permanently deletes {preview.total} row(s):", err=True)
+    for table, count in sorted(preview.removed.items()):
+        click.echo(f"  {table}: {count}", err=True)
+    if not yes:
+        expected = f"purge {scope.value}"
+        typed = click.prompt(f"Type '{expected}' to confirm", default="", show_default=False)
+        if typed.strip() != expected:
+            raise click.ClickException("not confirmed; nothing was deleted")
+    report = _profile_call(
+        lambda: purger.purge(scope, user_id=user_id, actor=actor, application_id=application_id)
+    )
+    _print_json(report.as_dict())
+
+
+@purge.command("application")
+@click.argument("application_id", type=click.UUID)
+@_purge_actor_option
+@_purge_yes_option
+@_purge_dry_run_option
+def purge_application(application_id, actor_id: str | None, yes: bool, dry_run: bool):
+    """Delete one application and everything derived from it.
+
+    Its drafts, recruiter messages, commitments, status history and follow-ups.
+    Other applications, the posting and the audit trail are kept.
+    """
+    from personalos.domain.retention import PurgeScope
+
+    _run_purge(
+        PurgeScope.APPLICATION,
+        actor_id=actor_id,
+        yes=yes,
+        dry_run=dry_run,
+        application_id=application_id,
+    )
+
+
+@purge.command("email")
+@_purge_actor_option
+@_purge_yes_option
+@_purge_dry_run_option
+def purge_email(actor_id: str | None, yes: bool, dry_run: bool):
+    """Delete all email-derived data: messages, commitments, reply drafts, inbox events.
+
+    Applications stay. Disconnect Google (`auth google --revoke`) to stop new mail
+    being read.
+    """
+    from personalos.domain.retention import PurgeScope
+
+    _run_purge(PurgeScope.EMAIL, actor_id=actor_id, yes=yes, dry_run=dry_run)
+
+
+@purge.command("all")
+@_purge_actor_option
+@_purge_yes_option
+@_purge_dry_run_option
+def purge_all(actor_id: str | None, yes: bool, dry_run: bool):
+    """Delete everything in the database, the audit trail included.
+
+    Only connection references are kept; `auth google --revoke` removes them and
+    their keychain entries. Backups are not touched: delete them from BACKUP_DIR.
+    """
+    from personalos.domain.retention import PurgeScope
+
+    _run_purge(PurgeScope.ALL, actor_id=actor_id, yes=yes, dry_run=dry_run)
+
+
 if __name__ == "__main__":
     cli()

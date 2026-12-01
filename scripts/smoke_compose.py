@@ -19,7 +19,11 @@ with Docker, checked, so CI fails when it stops working:
 4. queue the quick start's job search over the published port, approve it,
    and check it stops at the unbound submitter port, exactly as
    `scripts/smoke_quickstart.py` does;
-5. `docker compose down -v`, whatever happened, printing every service's logs
+5. take a backup with the CLI inside the worker container, check it was
+   written to the backups volume (not the repository), decrypts, and holds
+   no credential material, and dry-run the retention policy
+   (docs/BACKUP_AND_RETENTION.md);
+6. `docker compose down -v`, whatever happened, printing every service's logs
    first if something failed.
 
 Needs Docker with Compose v2.24 or newer, and `httpx` (the only non-stdlib
@@ -196,6 +200,25 @@ def run_workflow() -> str:
         return _search_and_approve(client, {})
 
 
+def check_backup() -> None:
+    """Step 5: a backup from inside the stack, verified, and a retention dry run."""
+    created = json.loads(_cli("worker", "backup", "create"))
+    if not created["path"].startswith("/var/lib/personalos/backups/"):
+        raise SmokeFailure(f"the backup was not written to the backups volume: {created['path']}")
+    if created["credential_findings"]:
+        raise SmokeFailure(f"the backup has credential material: {created['credential_findings']}")
+    verified = json.loads(_cli("worker", "backup", "verify", created["backup"]))
+    if verified["rows"] <= 0 or verified["credential_findings"]:
+        raise SmokeFailure(f"the backup did not verify: {verified}")
+    listed = json.loads(_cli("worker", "backup", "list", "--json"))
+    if created["backup"] not in {row["name"] for row in listed["backups"]}:
+        raise SmokeFailure("the new backup is not listed")
+    retention = json.loads(_cli("worker", "retention", "run", "--dry-run"))
+    if not retention["dry_run"]:
+        raise SmokeFailure(f"retention --dry-run was not a dry run: {retention}")
+    print(f"    backup {created['backup']} written and verified", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--no-build", action="store_true", help="Use the images already built.")
@@ -208,6 +231,7 @@ def main() -> int:
         wait_until_healthy()
         check_posture()
         workflow_id = run_workflow()
+        check_backup()
         print(f"compose smoke test passed (workflow {workflow_id})")
     except (SmokeFailure, httpx.HTTPError) as exc:
         failed = True

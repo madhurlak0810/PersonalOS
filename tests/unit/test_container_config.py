@@ -251,6 +251,24 @@ def test_state_lives_in_named_volumes():
     assert "ollama-models:/root/.ollama" in SERVICES["ollama"]["volumes"]
 
 
+def test_backups_go_to_their_own_volume_outside_the_source_tree():
+    """docs/BACKUP_AND_RETENTION.md: never inside /app, the repository's copy."""
+    assert "personalos-backups" in COMPOSE["volumes"]
+    mount = "${PERSONALOS_BACKUP_DIR:-personalos-backups}:/var/lib/personalos/backups"
+    assert mount in SERVICES["worker"]["volumes"]
+    assert SERVICES["worker"]["environment"]["BACKUP_DIR"] == "/var/lib/personalos/backups"
+    assert "BACKUP_DIR=/var/lib/personalos/backups" in DOCKERFILE
+    defaults = (REPO / "deploy" / "compose.defaults.env").read_text()
+    assert "BACKUP_SCHEDULE_ENABLED=true" in defaults
+    assert "RETENTION_ENABLED=true" in defaults
+
+
+def test_container_logs_rotate():
+    for name, service in SERVICES.items():
+        options = service.get("logging", {}).get("options", {})
+        assert options.get("max-size") and options.get("max-file"), name
+
+
 def test_the_quickstart_override_only_swaps_the_worker():
     assert set(QUICKSTART["services"]) == {"worker"}
     worker = QUICKSTART["services"]["worker"]

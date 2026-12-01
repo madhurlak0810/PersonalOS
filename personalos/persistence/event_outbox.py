@@ -55,7 +55,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, true
+from sqlalchemy import func, or_, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -619,6 +619,86 @@ def _registered_workflow(
     return row[0] if row else None
 
 
+# --- Retention and purges ------------------------------------------------------
+#
+# docs/BACKUP_AND_RETENTION.md. `personalos.persistence.retention` and
+# `personalos.persistence.purge` remove outbox rows through these, so the
+# outbox's tables stay this module's business. Each works inside the caller's
+# session and transaction.
+
+#: Rows per `DELETE ... WHERE id IN (...)`.
+_DELETE_BATCH = 500
+
+
+def event_payload(stored: Any) -> dict:
+    """The event's own payload from a row's `payload_json`, enveloped or legacy."""
+    if not isinstance(stored, dict):
+        return {}
+    envelope = stored.get(ENVELOPE_KEY)
+    if isinstance(envelope, dict):
+        payload = envelope.get("payload")
+        return payload if isinstance(payload, dict) else {}
+    return stored
+
+
+def _delete_rows(session: Session, ids: Sequence[UUID]) -> int:
+    removed = 0
+    for start in range(0, len(ids), _DELETE_BATCH):
+        removed += (
+            session.query(OutboxEventModel)
+            .filter(OutboxEventModel.id.in_(list(ids[start : start + _DELETE_BATCH])))
+            .delete(synchronize_session=False)
+        )
+    return removed
+
+
+def remove_delivered_events(session: Session, before: datetime) -> int:
+    """Delete rows delivered before `before`. Undelivered and parked rows stay."""
+    ids = [
+        row_id
+        for (row_id,) in session.query(OutboxEventModel.id).filter(
+            OutboxEventModel.status == OutboxEventStatus.DISPATCHED.value,
+            OutboxEventModel.dispatched_at.isnot(None),
+            OutboxEventModel.dispatched_at < before,
+        )
+    ]
+    return _delete_rows(session, ids)
+
+
+def remove_parked_events(session: Session, before: datetime) -> int:
+    """Delete dead-lettered, quarantined and failed rows parked before `before`."""
+    ids = [
+        row_id
+        for (row_id,) in session.query(OutboxEventModel.id).filter(
+            OutboxEventModel.status.in_(PARKED_STATUSES),
+            or_(
+                OutboxEventModel.failed_at < before,
+                OutboxEventModel.failed_at.is_(None) & (OutboxEventModel.created_at < before),
+            ),
+        )
+    ]
+    return _delete_rows(session, ids)
+
+
+def stored_payloads(session: Session) -> list[Any]:
+    """Every row's stored `payload_json`, for scanning what the outbox refers to."""
+    return [payload for (payload,) in session.query(OutboxEventModel.payload_json)]
+
+
+def remove_events_where(
+    session: Session,
+    matches: Callable[[str, dict], bool],
+    *,
+    type_prefix: str | None = None,
+) -> int:
+    """Delete every row, in any state, whose `(type, event payload)` `matches`."""
+    query = session.query(OutboxEventModel.id, OutboxEventModel.type, OutboxEventModel.payload_json)
+    if type_prefix is not None:
+        query = query.filter(OutboxEventModel.type.like(f"{type_prefix}%"))
+    ids = [row_id for row_id, kind, stored in query if matches(kind, event_payload(stored))]
+    return _delete_rows(session, ids)
+
+
 __all__ = [
     "DEFAULT_MAX_ATTEMPTS",
     "DEFAULT_VISIBILITY_TIMEOUT",
@@ -630,9 +710,14 @@ __all__ = [
     "FailureOutcome",
     "OutboxBacklog",
     "envelope_from_row",
+    "event_payload",
     "is_poison",
     "is_terminal",
+    "remove_delivered_events",
+    "remove_events_where",
+    "remove_parked_events",
     "stage_event",
     "stage_new_event",
     "stage_raw_event",
+    "stored_payloads",
 ]

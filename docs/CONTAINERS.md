@@ -287,7 +287,8 @@ or a vendor, add an exporter in `deploy/otel/collector.yaml`, and add the
 | --- | --- |
 | `personalos_postgres-data` | the database |
 | `personalos_db-password` | the generated database password |
-| `personalos_personalos-secrets` | the API token and secrets PersonalOS writes (refresh tokens) |
+| `personalos_personalos-secrets` | the API token and secrets PersonalOS writes (refresh tokens, the backup key) |
+| `personalos_personalos-backups` | encrypted database backups, unless `PERSONALOS_BACKUP_DIR` names a host directory ([backups](BACKUP_AND_RETENTION.md)) |
 | `personalos_ollama-models` | downloaded Ollama models |
 | `personalos_prometheus-data` | metrics history (15 days) |
 | `personalos_alertmanager-data` | silences and notification state |
@@ -306,7 +307,17 @@ just one of them, the database and the app disagree about the password.
 
 Deleting `personalos-secrets` deletes the API token and any connected
 accounts' refresh tokens. The references in the database then point at
-nothing, and those integrations show as needing a reconnect.
+nothing, and those integrations show as needing a reconnect. It also deletes
+the backup key: export it first (`docker compose exec worker python -m
+personalos.cli backup key export`), or no backup can be restored.
+
+`down -v` deletes `personalos-backups` too. The worker backs the database up
+once a day into it; to keep backups somewhere a reset cannot reach, set
+`PERSONALOS_BACKUP_DIR` to a host directory outside the repository, writable
+by uid 10001. Backing up, restoring and the retention policy are in
+[BACKUP_AND_RETENTION.md](BACKUP_AND_RETENTION.md).
+
+Every container's log is rotated by Docker at 5 files of 10 MB.
 
 ## What CI checks
 
@@ -325,7 +336,9 @@ The `containers` job in `.github/workflows/ci.yml`:
    PostgreSQL has no host port and nothing answers on the host's 5432, that
    the API and worker run as non-root on read-only root filesystems, and that
    the collector is healthy. It then runs the quick start's workflow through
-   approval and tears the stack down with `down -v`;
+   approval, takes a backup inside the worker and verifies it (written to the
+   backups volume, decrypts, no credential material), dry-runs retention, and
+   tears the stack down with `down -v`;
 5. runs `promtool` (the rule unit tests and `check config`) and `amtool
    check-config` inside the pinned Prometheus and Alertmanager images;
 6. runs `scripts/smoke_observability.py`. It brings the quick-start stack up
