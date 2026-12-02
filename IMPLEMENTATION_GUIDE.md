@@ -538,6 +538,7 @@ PersonalOS/
 │   ├── graphs/                    # LangGraph Supervisor, Job Search and File subgraphs, node contracts
 │   ├── persistence/               # ORM, repositories, checkpointer, outbox, audit, leases, backups, retention
 │   ├── events/                    # event bus and the in-memory event transport
+│   ├── transports/                # broker event transports: Redis, fed by the outbox relay
 │   ├── mcp/                       # MCP server base, manager, cache, gateway adapter
 │   ├── providers/                 # job board adapters: Greenhouse, Lever, Ashby, Workday (opt-in), and a fake
 │   ├── retrieval/                 # resume ingestion, embedder, evidence selection, job matching
@@ -550,7 +551,7 @@ PersonalOS/
 │   ├── api/                       # FastAPI app
 │   │   └── routes/                # chat/workflows, approvals, applications, audit, failures,
 │   │                              # events (SSE), profile, evidence
-│   └── worker/                    # workflow commands, outbox dispatch, scheduled sweeps
+│   └── worker/                    # workflow commands, outbox dispatch and relay, scheduled sweeps
 │       ├── graphs.py              # default graph factory (WORKER_GRAPHS)
 │       ├── fake_providers.py      # quick-start factory: fake board, extractive drafts
 │       ├── health_monitor.py      # scheduled integration health checks, circuit breakers
@@ -612,6 +613,7 @@ PersonalOS/
     ├── graph_scenarios/           # whole-graph runs: approvals, resume, recovery, tracing
     ├── adversarial/               # prompt injection, permission escalation, hostile payloads
     ├── migrations/                # alembic upgrade/downgrade against PostgreSQL
+    ├── support/                   # test infrastructure: a Redis the transport tests can kill
     └── fixtures/                  # fakes, recorded model outputs, sample resumes
 ```
 <!-- tree:end -->
