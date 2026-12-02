@@ -61,6 +61,7 @@ EFFECT_LAYERS: tuple[str, ...] = (
     "mcp_servers",
     "providers",
     "secrets",
+    "transports",
     "composition",
 )
 

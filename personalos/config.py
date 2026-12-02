@@ -23,6 +23,9 @@ from pydantic_settings import BaseSettings
 #: was next raised.
 POSTGRES_DRIVER = "psycopg2"
 
+#: The event transports `EVENT_TRANSPORT` may name (docs/EVENT_TRANSPORT.md).
+EVENT_TRANSPORTS = ("postgres", "redis")
+
 
 def _with_password(url: str, password: str) -> str:
     """`url` with its password replaced by `password` (percent-encoded).
@@ -55,6 +58,22 @@ class Settings(BaseSettings):
 
     # Redis
     redis_url: str = "redis://localhost:6379/0"
+
+    # Event transport (docs/EVENT_TRANSPORT.md). `postgres` (the default): the
+    # worker delivers events straight from the outbox. `redis`: the worker
+    # relays committed outbox rows to a Redis broker and delivers from there;
+    # producers, graphs and handlers are the same either way.
+    event_transport: str = "postgres"
+    # The broker for EVENT_TRANSPORT=redis. Empty uses REDIS_URL.
+    event_broker_url: str = ""
+    # A file holding the broker's password (the compose stack generates one),
+    # which replaces any password in the URL. Read only when the transport is
+    # `redis`, so the file may be absent otherwise.
+    event_broker_password_file: str = ""
+    # Every broker key starts with this; the braces keep them in one slot.
+    event_broker_prefix: str = "{personalos:events}"
+    # How long a delivered event, and its publish-dedupe key, stays in the broker.
+    event_broker_retention_seconds: int = 7 * 24 * 3600
 
     # API. Loopback by default. Every route but `/health` needs a bearer token
     # (see `apps.api.auth`); the API refuses to bind a non-loopback address
@@ -354,6 +373,39 @@ class Settings(BaseSettings):
         if value.startswith(prefix):
             return f"postgresql+{POSTGRES_DRIVER}://{value[len(prefix) :]}"
         return value
+
+    @field_validator("event_transport")
+    @classmethod
+    def _a_known_event_transport(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in EVENT_TRANSPORTS:
+            raise ValueError(
+                f"EVENT_TRANSPORT must be one of {', '.join(EVENT_TRANSPORTS)}, not {value!r}"
+            )
+        return normalized
+
+    def event_broker_connection_url(self) -> str:
+        """The broker URL for EVENT_TRANSPORT=redis, with the password file's password in it."""
+        url = self.event_broker_url.strip() or self.redis_url
+        path = self.event_broker_password_file.strip()
+        if not path:
+            return url
+        try:
+            password = Path(path).read_text(encoding="utf-8").strip()
+        except OSError as error:
+            raise ValueError(
+                f"EVENT_BROKER_PASSWORD_FILE {path} cannot be read ({type(error).__name__})"
+            ) from None
+        if not password:
+            raise ValueError(f"EVENT_BROKER_PASSWORD_FILE {path} is empty")
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        port = f":{parts.port}" if parts.port else ""
+        user = quote(parts.username, safe="") if parts.username else ""
+        netloc = f"{user}:{quote(password, safe='')}@{host}{port}"
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
     @model_validator(mode="after")
     def _read_the_database_password_file(self) -> "Settings":

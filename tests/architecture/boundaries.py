@@ -82,6 +82,15 @@ LAYERS: tuple[Layer, ...] = (
         responsibility="carries domain events between layers",
     ),
     Layer(
+        name="transports",
+        modules=("personalos.transports",),
+        allows=("domain", "config", "observability"),
+        responsibility=(
+            "carries event envelopes over a broker behind the transport ports; "
+            "wired only by the composition root"
+        ),
+    ),
+    Layer(
         name="observability",
         modules=("personalos.observability",),
         allows=("domain", "config"),
@@ -219,7 +228,7 @@ FORBIDDEN_IMPORTS: tuple[ForbiddenImport, ...] = (
                 "open spans through personalos.observability.tracing"
             ),
         )
-        for layer in ("persistence", "tools", "models", "executor", "graphs")
+        for layer in ("persistence", "tools", "models", "executor", "graphs", "transports")
     ),
 )
 

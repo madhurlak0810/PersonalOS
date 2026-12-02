@@ -3,10 +3,10 @@
 Producers publish `EventEnvelope`s through an `EventPublisher`; workers take
 them from an `EventConsumer` and settle each delivery. Nothing that publishes
 or handles an event knows what carries it -- the Postgres outbox
-(`personalos.persistence.event_outbox.EventOutbox`) today, the in-memory
-transport (`personalos.events.memory.InMemoryEventTransport`) in unit tests,
-and a NATS JetStream or Redis Streams adapter later. Both implementations
-pass the same contract suite (`tests/contracts/test_event_transport.py`);
+(`personalos.persistence.event_outbox.EventOutbox`) by default, the Redis
+broker (`personalos.transports.RedisEventTransport`) when configured, and the
+in-memory transport (`personalos.events.memory.InMemoryEventTransport`) in unit
+tests. All of them pass the same contract suite (`tests/contracts/test_event_transport.py`);
 `docs/EVENT_TRANSPORT.md` is the prose version of it, and of what changes
 when the transport does.
 
@@ -41,7 +41,7 @@ reads or writes.
 import random
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import Protocol, runtime_checkable
 from uuid import UUID
@@ -136,6 +136,43 @@ class EventTransport(EventPublisher, EventConsumer, Protocol):
     """A transport that both publishes and consumes: what the contract suite tests."""
 
 
+@dataclass(frozen=True)
+class TransportBacklog:
+    """What is waiting in a transport, for the operational gauges.
+
+    The same shape whatever the transport, so the `personalos.outbox.*`
+    gauges -- and the dashboards and alerts built on them -- read the same.
+    """
+
+    #: Undelivered events by status: `pending`, `in_progress`.
+    waiting: dict[str, int]
+    #: When the oldest undelivered event was published, if there is one.
+    oldest_created_at: datetime | None
+    #: Events parked for an operator, by status: `dead_letter`, `quarantined`.
+    parked: dict[str, int]
+
+    def __add__(self, other: "TransportBacklog") -> "TransportBacklog":
+        """Both backlogs at once: counts summed, the older of the two oldest events."""
+        oldest = [t for t in (self.oldest_created_at, other.oldest_created_at) if t is not None]
+        return TransportBacklog(
+            waiting=_summed(self.waiting, other.waiting),
+            oldest_created_at=min(oldest) if oldest else None,
+            parked=_summed(self.parked, other.parked),
+        )
+
+
+@runtime_checkable
+class BacklogSource(Protocol):
+    """Anything that can say what is waiting in it: a transport, or a relay and its broker."""
+
+    def backlog(self) -> TransportBacklog:
+        """What is waiting now."""
+
+
+def _summed(left: dict[str, int], right: dict[str, int]) -> dict[str, int]:
+    return {key: left.get(key, 0) + right.get(key, 0) for key in {**left, **right}}
+
+
 def is_poison(error: BaseException) -> bool:
     """True when no redelivery could make this failure go away: the event is malformed."""
     return isinstance(error, ValidationFailed)
@@ -184,6 +221,7 @@ def lapsed_lease_error(attempts: int, visibility_timeout: timedelta) -> str:
 
 
 __all__ = [
+    "BacklogSource",
     "Delivery",
     "DeliveryFailure",
     "EventConsumer",
@@ -191,6 +229,7 @@ __all__ = [
     "EventTransport",
     "FailureOutcome",
     "Published",
+    "TransportBacklog",
     "classify_failure",
     "is_poison",
     "is_terminal",

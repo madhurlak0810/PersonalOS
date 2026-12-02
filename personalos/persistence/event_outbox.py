@@ -64,6 +64,7 @@ from personalos.domain.event_transport import (
     DeliveryFailure,
     FailureOutcome,
     Published,
+    TransportBacklog,
     classify_failure,
     is_poison,
     is_terminal,
@@ -568,16 +569,9 @@ class EventOutbox:
         return updated == 1
 
 
-@dataclass(frozen=True)
-class OutboxBacklog:
-    """Counts of an outbox's waiting and parked rows (`EventOutbox.backlog`)."""
-
-    #: Undelivered rows by status: `pending`, `in_progress`.
-    waiting: dict[str, int]
-    #: When the oldest undelivered row was written, if there is one.
-    oldest_created_at: datetime | None
-    #: Rows parked for an operator, by status: `dead_letter`, `quarantined`.
-    parked: dict[str, int]
+#: Counts of an outbox's waiting and parked rows (`EventOutbox.backlog`): the
+#: transport-neutral backlog every transport reports.
+OutboxBacklog = TransportBacklog
 
 
 def _own(delivery: Delivery) -> ClaimedEvent:

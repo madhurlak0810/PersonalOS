@@ -477,6 +477,7 @@ string looks:
 | --- | --- | --- |
 | `config` | settings from the environment | nothing internal |
 | `events` | domain events between layers; the in-memory event transport | `domain` |
+| `transports` | broker event transports (Redis) behind the transport ports; wired only by the composition root ([EVENT_TRANSPORT.md](EVENT_TRANSPORT.md)) | `domain`, `config`, `observability` |
 | `observability` | logging, metrics, tracing | `domain`, `config` |
 | `retrieval` | retrieval and ranking | `domain`, `persistence`, `config` |
 | `models` | model clients, prompt plumbing | `domain`, `config`, `observability` |

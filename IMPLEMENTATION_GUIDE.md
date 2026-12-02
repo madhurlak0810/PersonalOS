@@ -538,6 +538,7 @@ PersonalOS/
 │   ├── graphs/                    # LangGraph Supervisor, Job Search and File subgraphs, node contracts
 │   ├── persistence/               # ORM, repositories, checkpointer, outbox, audit, leases, backups, retention
 │   ├── events/                    # event bus and the in-memory event transport
+│   ├── transports/                # broker event transports: Redis, fed by the outbox relay
 │   ├── mcp/                       # MCP server base, manager, cache, gateway adapter
 │   ├── providers/                 # job board adapters: Greenhouse, Lever, Ashby, Workday (opt-in), and a fake
 │   ├── retrieval/                 # resume ingestion, embedder, evidence selection, job matching
@@ -550,7 +551,7 @@ PersonalOS/
 │   ├── api/                       # FastAPI app
 │   │   └── routes/                # chat/workflows, approvals, applications, audit, failures,
 │   │                              # events (SSE), profile, evidence
-│   └── worker/                    # workflow commands, outbox dispatch, scheduled sweeps
+│   └── worker/                    # workflow commands, outbox dispatch and relay, scheduled sweeps
 │       ├── graphs.py              # default graph factory (WORKER_GRAPHS)
 │       ├── fake_providers.py      # quick-start factory: fake board, extractive drafts
 │       ├── health_monitor.py      # scheduled integration health checks, circuit breakers
@@ -612,6 +613,7 @@ PersonalOS/
     ├── graph_scenarios/           # whole-graph runs: approvals, resume, recovery, tracing
     ├── adversarial/               # prompt injection, permission escalation, hostile payloads
     ├── migrations/                # alembic upgrade/downgrade against PostgreSQL
+    ├── support/                   # test infrastructure: a Redis the transport tests can kill
     └── fixtures/                  # fakes, recorded model outputs, sample resumes
 ```
 <!-- tree:end -->
@@ -1876,7 +1878,7 @@ These fill in the ports the worker reports as unbound at startup.
 | N1 | Container images and compose (done) | `docker compose up` starts the API, the worker, Postgres with pgvector, and a collector; see [docs/CONTAINERS.md](docs/CONTAINERS.md) |
 | N2 | Dashboards and alerts (done) | `docker compose --profile monitoring up` adds Prometheus, Alertmanager and Grafana with dashboards and alert rules as code; see [docs/METRICS.md](docs/METRICS.md) and [docs/ALERTS.md](docs/ALERTS.md) |
 | N3 | Backup and data retention (done) | Encrypted, rotated backups the worker takes daily and `cli backup` takes and restores, with every restore migrating to head. Retention per data class, never the audit trail, and `cli purge`. See [docs/BACKUP_AND_RETENTION.md](docs/BACKUP_AND_RETENTION.md) |
-| N4 | Second event transport (optional) | A NATS JetStream or Redis Streams adapter passes the transport contract tests |
+| N4 | Second event transport (optional) (done) | A Redis adapter behind the same ports passes the shared transport contract suite, fed from the outbox by a relay and selected with `EVENT_TRANSPORT=redis` (`docker compose --profile broker`); Postgres stays the default. Redis over NATS JetStream because the lease, backoff and stale-ack rules run unchanged in Lua against the transport's clock. See [docs/EVENT_TRANSPORT.md](docs/EVENT_TRANSPORT.md) |
 
 ### Not yet in the backlog
 
@@ -1893,7 +1895,9 @@ them:
 
 ### Open questions
 
-- Is a second event transport (N4) still wanted, or can it be closed?
+- None open. (N4, the second event transport, was kept and built: the outbox
+  stays the default and the source of truth, and the Redis broker is opt-in
+  for a future multi-process or multi-machine setup.)
 
 ---
 

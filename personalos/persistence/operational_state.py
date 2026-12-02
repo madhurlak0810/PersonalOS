@@ -45,13 +45,13 @@ from uuid import UUID
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from personalos.domain.event_transport import BacklogSource
 from personalos.domain.operational_state import (
     OperationalSnapshot,
     StalledWorkflow,
     StallReason,
 )
 from personalos.domain.progress import WORKFLOW_AGGREGATE, ProgressEventType
-from personalos.persistence.event_outbox import EventOutbox
 from personalos.persistence.models import (
     EventLogModel,
     IntegrationHealthModel,
@@ -129,7 +129,7 @@ class OperationalStateReader:
         self,
         session_factory: Callable[[], Session],
         *,
-        outbox: EventOutbox,
+        outbox: BacklogSource,
         commands: WorkflowCommandQueue,
         stall_after: timedelta,
         approval_grace: timedelta,
@@ -138,8 +138,10 @@ class OperationalStateReader:
     ):
         """Wire the database, the outbox and command queue over it, and the stall thresholds.
 
-        `outbox` should exclude workflow commands (`build_event_outbox` does),
-        so its backlog is events only; `commands` counts those.
+        `outbox` is what the event backlog is read from: the outbox, or the
+        outbox and the broker together (`build_event_backlog`). It should
+        exclude workflow commands (`build_event_outbox` does), so its backlog
+        is events only; `commands` counts those.
         """
         if stall_after <= timedelta(0):
             raise ValueError("stall_after must be positive")

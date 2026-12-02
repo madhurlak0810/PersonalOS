@@ -25,6 +25,7 @@ from personalos.domain.credentials import (
     SecretValue,
 )
 from personalos.domain.errors import PortNotConfigured
+from personalos.domain.event_transport import BacklogSource, EventConsumer, TransportBacklog
 from personalos.domain.events import EventEnvelope
 from personalos.domain.job_search import ActionKind
 from personalos.domain.mailbox import MailboxScope
@@ -191,6 +192,7 @@ from personalos.tools.gateway import (
     ToolGateway,
     ToolInvoker,
 )
+from personalos.transports import RedisEventTransport
 
 logger = logging.getLogger(__name__)
 
@@ -1495,7 +1497,7 @@ def build_operational_state_reader(
     """
     return OperationalStateReader(
         session_factory,  # type: ignore[arg-type]
-        outbox=build_event_outbox(session_factory),
+        outbox=build_event_backlog(session_factory),
         commands=build_workflow_command_queue(session_factory),
         stall_after=timedelta(seconds=settings.workflow_stall_seconds),
         approval_grace=timedelta(seconds=settings.approval_overdue_grace_seconds),
@@ -1797,6 +1799,85 @@ def build_event_outbox(session_factory: Callable[[], object] = SessionLocal) -> 
     return EventOutbox(session_factory, exclude_types=(WORKFLOW_COMMAND_EVENT,))
 
 
+#: Attempts an outbox row gets at reaching the broker before the relay parks
+#: it. Far more than a delivery's: a failed relay is the broker being away,
+#: not the event being wrong, and the relay checks the broker before claiming.
+RELAY_MAX_ATTEMPTS = 100
+
+
+def build_event_broker() -> RedisEventTransport | None:
+    """The event broker `EVENT_TRANSPORT` names, or `None` for the Postgres outbox (the default).
+
+    The only place that knows which transport is configured: producers stage
+    to the outbox and handlers take an `EventEnvelope` whichever it is
+    (docs/EVENT_TRANSPORT.md).
+    """
+    if settings.event_transport == "postgres":
+        return None
+    import redis
+
+    client = redis.Redis.from_url(
+        settings.event_broker_connection_url(),
+        socket_timeout=5,
+        socket_connect_timeout=2,
+        health_check_interval=30,
+    )
+    return RedisEventTransport(
+        client,
+        prefix=settings.event_broker_prefix,
+        retention=timedelta(seconds=settings.event_broker_retention_seconds),
+    )
+
+
+def build_event_consumer(session_factory: Callable[[], object] = SessionLocal) -> EventConsumer:
+    """Where the event dispatcher claims from: the broker if one is configured, else the outbox."""
+    broker = build_event_broker()
+    return broker if broker is not None else build_event_outbox(session_factory)
+
+
+def build_event_relay_outbox(session_factory: Callable[[], object] = SessionLocal) -> EventOutbox:
+    """The outbox the relay claims from: events only, with `RELAY_MAX_ATTEMPTS` to reach the broker."""
+    return EventOutbox(
+        session_factory,
+        exclude_types=(WORKFLOW_COMMAND_EVENT,),
+        max_attempts=RELAY_MAX_ATTEMPTS,
+    )
+
+
+class _CombinedBacklog:
+    """The outbox's backlog and the broker's, as one: events not yet relayed count as waiting.
+
+    An unreachable broker is left out rather than failing the snapshot: the
+    stall alert and the outbox gauges must keep reporting, and while the
+    broker is down the relay leaves new events waiting in the outbox, where
+    the gauges still see them.
+    """
+
+    def __init__(self, outbox: BacklogSource, broker: BacklogSource):
+        self.outbox = outbox
+        self.broker = broker
+
+    def backlog(self) -> TransportBacklog:
+        total = self.outbox.backlog()
+        try:
+            return total + self.broker.backlog()
+        except Exception:
+            logger.warning("the event broker's backlog could not be read; counting the outbox only")
+            return total
+
+
+def build_event_backlog(session_factory: Callable[[], object] = SessionLocal) -> BacklogSource:
+    """What the `personalos.outbox.*` gauges count, whichever transport is configured.
+
+    The outbox alone on Postgres. With a broker, the outbox's rows still
+    waiting to be relayed plus the broker's own, so the same gauges, dashboards
+    and alerts cover both.
+    """
+    outbox = build_event_outbox(session_factory)
+    broker = build_event_broker()
+    return outbox if broker is None else _CombinedBacklog(outbox, broker)
+
+
 def build_event_failure_store(
     session_factory: Callable[[], object] = SessionLocal,
 ) -> EventFailureStore:
@@ -2016,6 +2097,11 @@ __all__ = [
     "SUPERVISOR_WORKFLOW",
     "EVENT_HANDLER_WORKFLOW",
     "build_event_outbox",
+    "build_event_broker",
+    "build_event_consumer",
+    "build_event_relay_outbox",
+    "build_event_backlog",
+    "RELAY_MAX_ATTEMPTS",
     "build_event_failure_store",
     "build_correlated_wait_lookup",
     "build_idempotent_consumer",

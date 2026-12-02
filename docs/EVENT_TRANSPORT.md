@@ -2,8 +2,19 @@
 
 How asynchronously dispatched events get from the producer that staged them to
 the worker that handles them, which guarantees every transport has to give, and
-what changes when the Postgres outbox is replaced by NATS JetStream or Redis
-Streams.
+what changes when events travel through the optional Redis broker instead of
+straight from the Postgres outbox.
+
+There are two production transports, chosen by configuration:
+
+- **`EVENT_TRANSPORT=postgres`** (the default, and the right one for a
+  single-user install): the worker claims events straight from the outbox with
+  `SELECT ... FOR UPDATE SKIP LOCKED`.
+- **`EVENT_TRANSPORT=redis`**: the outbox is still where every event is
+  written and still the source of truth, but a relay in the worker publishes
+  each committed row to Redis, and the worker delivers from Redis. It exists
+  for a future multi-process or multi-machine setup, and to prove the ports
+  are not Postgres-shaped. See [Switching to the Redis broker](#switching-to-the-redis-broker).
 
 The enforced version of this document is spread over three places:
 
@@ -18,10 +29,19 @@ The enforced version of this document is spread over three places:
 
 ```
 producer ──stage_event / publish──▶ EventPublisher ┐
-                                                   │  transport: Postgres outbox today,
-worker   ◀──claim / ack / nack / dead_letter────── EventConsumer ┘  in-memory in tests, a broker later
+                                                   │  transport: the Postgres outbox (default),
+worker   ◀──claim / ack / nack / dead_letter────── EventConsumer ┘  Redis (fed by the relay), in-memory in tests
    │
    └─▶ handler(EventEnvelope)  ──▶ IdempotentConsumer (consumed_events, same txn as the effect)
+```
+
+With `EVENT_TRANSPORT=redis`:
+
+```
+producer ──stage_event (same txn as the mutation)──▶ outbox_events
+                                                        │ OutboxRelay: claim → publish → ack
+                                                        ▼
+worker   ◀──claim / ack / nack / dead_letter────── RedisEventTransport
 ```
 
 | Piece | Where | Knows the transport? |
@@ -30,10 +50,12 @@ worker   ◀──claim / ack / nack / dead_letter────── EventConsum
 | `EventPublisher`, `EventConsumer`, `Delivery`, `FailureOutcome`, `classify_failure` | `personalos/domain/event_transport.py` | No. These are the ports. |
 | `EventOutbox` (Postgres/SQLite) | `personalos/persistence/event_outbox.py` | Yes. First implementation. |
 | `InMemoryEventTransport` | `personalos/events/memory.py` | Yes. Second implementation, for unit tests. |
+| `RedisEventTransport` | `personalos/transports/redis_streams.py` | Yes. The broker implementation. |
+| `OutboxRelay` | `apps/worker/event_relay.py` | Yes. Moves committed outbox rows to the broker. |
 | `OutboxDispatcher` | `apps/worker/outbox_dispatcher.py` | No. It is typed against `EventConsumer`. |
 | `EventRouter`, `ApplicationTransitionHandler` | `apps/worker/event_routing.py` | No. They take an `EventEnvelope`. |
 | `IdempotentConsumer` (`consumed_events`) | `personalos/persistence/event_inbox.py` | No. It belongs to the effect's database, not to the transport (see below). |
-| Wiring | `personalos/bootstrap.py` (`build_event_outbox`) | Yes. It is the only place that picks a transport. |
+| Wiring | `personalos/bootstrap.py` (`build_event_consumer`, `build_event_broker`, `build_event_backlog`) | Yes. It is the only place that picks a transport, from `settings.event_transport`. |
 
 Graphs never see events directly. They get one as a resume value or as graph
 input (`{"event": <envelope>}`) through a `WorkflowCommand` that `EventRouter`
@@ -59,9 +81,12 @@ shape some consumers still read). They do not construct the row themselves.
 ## The contract
 
 Every implementation passes `tests/contracts/test_event_transport.py` unchanged.
-Today that covers three runs: `memory`, `outbox-sqlite`, and `outbox-postgres`
-(`SKIP LOCKED`, skipped when no Postgres is reachable; CI provides one). A new
-transport is added by giving the suite a builder in `TRANSPORTS`.
+That covers four runs: `memory`, `outbox-sqlite`, `outbox-postgres`
+(`SKIP LOCKED`, skipped when no Postgres is reachable) and `redis` (a
+`redis-server` the tests start when one is installed, otherwise `fakeredis`).
+CI provides Postgres and installs `redis-server`, and fails if either run is
+skipped. A new transport is added by giving the suite a builder in
+`TRANSPORTS`.
 
 **Envelope.** What `claim` hands out compares equal to what was published, field
 for field.
@@ -115,6 +140,16 @@ refuses a transition the lifecycle does not allow from the current status).
 
 **Concurrency.** Racing consumers never hold the same event at once.
 
+**Duplicates change state once.** Publishing the same fact twice, a
+redelivery after a worker died between effect and ack, and a stale copy handled
+again all end in one state change through the real `IdempotentConsumer`.
+
+**A restart loses nothing.** Each durable transport restarts in the suite: the
+database ones drop every connection, the Redis one has its broker killed with
+`SIGKILL` and started again over the same data. Events published before come
+back, a leased one is redelivered once its lease lapses, and an acked one is
+not delivered again.
+
 **Not in the contract** (each one is Postgres-specific today, or an operator
 concern):
 
@@ -127,106 +162,148 @@ concern):
 - Quarantining an envelope that cannot be read at claim time. A broker adapter
   should do the same when a message fails to deserialize.
 
+## Why Redis, and not NATS JetStream
+
+The backlog left the choice open. Redis was picked for three reasons, each
+checked against the contract suite rather than assumed:
+
+1. **The contract runs unchanged.** The contract is lease-based and
+   clock-driven: a lease lapses after the visibility timeout, a nack comes back
+   after a jittered backoff, a stale holder's ack is refused. JetStream keeps
+   all three on the server. `AckWait` and `nak(delay)` run on the server's
+   clock, so the suite's hand-moved clock cannot drive them, and a superseded
+   delivery's late ack is accepted, which breaks
+   `test_a_delivery_reclaimed_by_another_consumer_cannot_be_settled_by_the_first`.
+   Redis runs Lua atomically, so each rule is a few lines of script against the
+   transport's own clock, with the same lease token the outbox uses.
+2. **The ports stay synchronous.** `nats-py` is asyncio-only; the ports and the
+   outbox are synchronous. `redis-py` is synchronous and already a dependency
+   (the MCP response cache uses it).
+3. **One small, familiar server.** A single Redis with an append-only file is
+   enough for the multi-process case this is for, and it is a common piece of a
+   self-hosted stack. JetStream's strengths (replicated streams, subject
+   filters, a native dedupe window) matter more past one machine, and the ports
+   leave room for a JetStream adapter later.
+
 ## Semantics by transport
 
-| | Postgres outbox (today) | NATS JetStream | Redis Streams |
-| --- | --- | --- | --- |
-| **Atomic with the producer's mutation** | Yes. `stage_event` joins the producer's transaction. | No. A broker cannot join a Postgres transaction. Keep the outbox as the staging table and add a relay (below). | No. Same as JetStream. |
-| **Publish dedupe** | Unique `dedupe_key`, for as long as the row exists (no window). | `Nats-Msg-Id` = `dedupe_key`, only inside the stream's `duplicate_window` (default 2 min). | None built in. The adapter does `SET dedupe:<key> NX EX <ttl>` and `XADD` atomically (Lua or `MULTI`); the window is the TTL. |
-| **Claim / lease** | `SELECT … FOR UPDATE SKIP LOCKED`, lease = `visibility_timeout` | Pull consumer `fetch(1)`, lease = `AckWait` | `XREADGROUP`, lease = time in the pending entries list; reclaim with `XAUTOCLAIM min-idle-time=visibility_timeout` |
-| **`attempt`** | `outbox_events.attempts` | `msg.metadata.num_delivered` | delivery count from `XPENDING` / `XAUTOCLAIM` |
-| **Ack** | Conditional `UPDATE` on `(id, status, claimed_at)` | `msg.ack()` | `XACK` |
-| **Stale settle refused** | Yes: the claim stamp is the token. | Acks are tracked per message, not per delivery, so a superseded delivery's late ack may well be accepted. **Verify this against the contract test**; if it is accepted, the adapter has to guard it or the contract has to be relaxed on purpose. | No: `XACK` acks by entry id from any consumer. The adapter checks ownership and delivery count in a Lua script before acking. |
-| **Delayed retry (backoff)** | `available_at` | `msg.nak(delay=…)` | Nothing built in. Either `XACK` and re-`XADD` through a delay sorted set (which moves the event to the tail), or leave it pending and let `XAUTOCLAIM` pick it up (delay = visibility timeout, so backoff is lost). |
-| **Lapsed-lease budget** | `attempts > max_attempts` dead-letters at claim | `MaxDeliver` + the `MAX_DELIVERIES` advisory | Adapter checks the delivery count on `XAUTOCLAIM` |
-| **Dead-letter / quarantine** | A status on the row, with `last_error`, `failed_at`, `workflow_id` | `msg.term()` + publish to a `…dlq` / `…quarantine` subject, with the error in headers. There is no native DLQ. | `XACK` + `XADD` to a `:dlq` / `:quarantine` stream |
-| **Ordering** | `(created_at, id)`. Contract FIFO holds. | Stream order per subject. Contract FIFO holds with `MaxAckPending=1`; larger values deliver concurrently. | Entry-id order. Contract FIFO holds; re-`XADD` retries reorder further. |
-| **Replay** | None. Dispatched rows stay in the table until retention removes them (30 days by default, [BACKUP_AND_RETENTION.md](BACKUP_AND_RETENTION.md#retention)), but there is no API to replay them, and `event_log` is the durable history, not the outbox. | Yes: a new consumer with `DeliverPolicy` by sequence or time, within the stream's retention limits. | Yes: `XRANGE` or a new group from `0`, within `MAXLEN` / `MINID` trimming. |
-| **Durability of an acked publish** | Postgres commit | Replicated stream (`R3` recommended) | Depends on AOF `appendfsync`; the default `everysec` can lose about 1s of writes |
-| **Client style** | Sync (SQLAlchemy) | `nats-py` is asyncio-only | `redis-py` sync or async |
+| | Postgres outbox (default) | Redis (`RedisEventTransport`) |
+| --- | --- | --- |
+| **Atomic with the producer's mutation** | Yes. `stage_event` joins the producer's transaction. | Through the outbox. A broker cannot join a Postgres transaction, so producers still `stage_event`, and `OutboxRelay` publishes each row after it commits. |
+| **Publish dedupe** | Unique `dedupe_key`, for as long as the row exists (no window). | `<prefix>:dedupe:<key>`, set in the same script as the `XADD`. It lives while the event is unsettled, then `EVENT_BROKER_RETENTION_SECONDS` (7 days) longer: that is the window. |
+| **Claim / lease** | `SELECT … FOR UPDATE SKIP LOCKED`, lease = `visibility_timeout` | A Lua script pops the lowest publish sequence from `<prefix>:ready` and records it in `<prefix>:inflight` with the claim time, lease = `visibility_timeout` on the transport's clock. Not `XREADGROUP`/`XAUTOCLAIM`: their idle time is the server's clock, and streams have no delayed redelivery. |
+| **`attempt`** | `outbox_events.attempts` | `attempts` in the event's hash, incremented by the claim script |
+| **Ack** | Conditional `UPDATE` on `(id, status, claimed_at)` | Script, conditional on `(status, lease token)` |
+| **Stale settle refused** | Yes: the claim stamp is the token. | Yes: a lease counter is the token. |
+| **Delayed retry (backoff)** | `available_at` | `<prefix>:delayed`, scored by when the backoff ends; the claim script moves due events back to `ready` under their original sequence. |
+| **Lapsed-lease budget** | `attempts > max_attempts` dead-letters at claim | The same check, in the claim script |
+| **Dead-letter / quarantine** | A status on the row, with `last_error`, `failed_at`, `workflow_id` | A status in the event's hash, plus an entry on the `<prefix>:dead_letter` / `<prefix>:quarantined` stream with the error, the attempts, the workflow (or correlation) id and the envelope |
+| **Ordering** | `(created_at, id)`. Contract FIFO holds. | Publish sequence among ready events. Contract FIFO holds, and a retried event keeps its place once its backoff ends, as on the outbox. With one relay and one consumer, a workflow's events arrive in the order they were staged (`test_one_relay_and_one_consumer_keep_a_workflow_s_events_in_order`). |
+| **Replay** | None. Dispatched rows stay until retention removes them (30 days by default, [BACKUP_AND_RETENTION.md](BACKUP_AND_RETENTION.md#retention)), but there is no API to replay them, and `event_log` is the durable history. | `XRANGE` over `<prefix>:stream`, trimmed to about `stream_maxlen` (100,000) entries. There is no replay command; a replay is safe because the inbox dedupes it. |
+| **Durability of an acked publish** | Postgres commit | The compose service runs `appendonly yes` and `appendfsync always`, so a publish the relay saw succeed is on disk. The tests `SIGKILL` the broker to hold it to that. |
+| **Client style** | Sync (SQLAlchemy) | Sync (`redis-py`) |
 
-### Semantics that change, and what to do about each
+Times on Redis come from the transport's clock (naive UTC, like the outbox's),
+so workers on several machines need synchronized clocks, exactly as the
+outbox's leases already require.
+
+### What changes with the broker, and what was done about each
 
 1. **Dedupe gets a window.** On the outbox, a re-publish of the same fact is
-   dropped for as long as the row exists. On JetStream it is dropped only inside
-   `duplicate_window`; on Redis, only inside the dedupe-key TTL. A producer that
-   retries after the window has passed delivers a second copy. That is safe
-   *only* because every state-changing consumer goes through `IdempotentConsumer`
-   or a deduplicated command (`EventRouter`). Before switching, confirm every
-   handler registered in `build_outbox_dispatcher` is idempotent on
-   `dedupe_key`. Today they all are.
-2. **Publishing stops being atomic with the mutation.** Do not call a broker from
-   inside a producer's transaction. Keep `stage_event` and `outbox_events` as the
-   staging area and relay from there (step 3 below). Producers do not change.
-3. **Ordering gets weaker with redelivery and concurrency** on every transport,
-   and the contract already assumes the weakest version. On Redis, a
-   re-`XADD`-based backoff sends the event to the tail of the stream.
-4. **Replay becomes possible.** That is new capability, not a change to existing
-   behaviour, but a replay redelivers events whose effects have already landed.
-   It is safe because the inbox dedupes it. An event the inbox has never seen
-   (for example, one that failed every attempt and was dead-lettered) is applied
-   for the first time.
-5. **Operator requeue changes shape.** `EventOutbox.requeue` resets a parked row
-   in place. On a broker, a requeue republishes from the DLQ stream. On JetStream
-   it **must use a fresh `Nats-Msg-Id`**, or a requeue inside the duplicate
-   window is silently dropped. The envelope's `dedupe_key` is unchanged, so the
-   inbox still dedupes it.
-6. **The failures view moves.** `EventFailureStore` (`GET /v1/failures/events`,
-   `GET /v1/workflows/{id}/failures`) queries `outbox_events` for parked rows.
-   On a broker it reads the DLQ stream, and the workflow attribution
-   (`_registered_workflow`) is computed when the event is dead-lettered and
-   carried in a header.
-7. **Stale-settle protection might not come for free** (see the table). The
-   contract test `test_a_delivery_reclaimed_by_another_consumer_cannot_be_settled_by_the_first`
-   is where you find out.
-8. **The client may be async.** The ports are synchronous because the outbox and
-   the dispatcher's callers are. A JetStream adapter either runs `nats-py` on a
-   dedicated event loop thread behind the sync methods, or the ports get `async`
-   variants. That would be a change to the dispatcher (which is already async)
-   and to this suite, not to any handler.
+   dropped for as long as the row exists. On Redis it is dropped while the
+   event is unsettled and for the retention window after. A fact re-published
+   after that is delivered again. That is safe because every state-changing
+   consumer goes through `IdempotentConsumer` or a deduplicated command
+   (`EventRouter`), keyed on `dedupe_key` (and a redelivery of the same
+   `event_id` carries the same key). Every handler in `build_outbox_dispatcher`
+   is idempotent on `dedupe_key`.
+2. **Publishing stays atomic with the mutation, through the outbox.** No
+   producer calls the broker. The relay claims a committed row, publishes it,
+   and only then marks it dispatched. A broker outage leaves rows waiting in
+   the outbox: nothing is lost, and no producer's transaction waits on the
+   broker. The relay pings the broker before it claims, so an outage costs no
+   row any retry budget. A publish that fails anyway is nacked and comes back
+   after a backoff, from a budget of `RELAY_MAX_ATTEMPTS` (100), not a
+   delivery's. A relay that dies between publishing and marking the row is
+   covered too: the row is relayed again when its lease lapses, and the broker
+   drops the second copy as a duplicate.
+3. **Ordering** is the contract's weak version on both. Concurrent consumers,
+   retries and lapsed leases reorder; handlers must not depend on order.
+4. **Replay becomes possible** (`XRANGE`). A replay redelivers effects that have
+   already landed, and the inbox dedupes them.
+5. **Operator surfaces are split.** `RedisEventTransport.requeue(event_id)`
+   puts a broker-parked event back in line with a fresh budget, and
+   `parked(status)` lists the dead-letter streams. `EventFailureStore` (the
+   `GET /v1/failures/events` API and the UI) still lists only events parked
+   *in the outbox*, which on this transport means the relay gave up on them.
+   Events parked *in the broker* are not in that view yet: see
+   [What is not done](#what-is-not-done).
+6. **Workflow attribution of a dead letter** is a hint on Redis: the
+   `workflow_id` the payload names, else the correlation id. The outbox looks
+   up the registered workflow in the database, and a broker transport cannot.
 
-## Upgrade path
+## Switching to the Redis broker
 
-Each step can ship on its own and is reversible until the last one.
+Configuration only. No producer, graph, node or handler changes, and
+`test_switching_the_transport_is_configuration_only` runs the same producer,
+the same builders and the same handlers over both transports to check it.
 
-1. **Ports, contract, in-memory transport, import rule.** *Done in this
-   change.* Handlers and the dispatcher depend on `EventConsumer` and
-   `EventEnvelope`; nothing outside the outbox modules names the outbox tables.
-2. **Write the adapter.** Put it in a new effect layer (for example,
-   `personalos/transports/`, allowing `domain` and `config`, added to
-   `EFFECT_LAYERS` in `tests/architecture/intent_boundary.py`). It must not live
-   in `personalos/events`, which is a reasoning layer and does no I/O. Map the
-   envelope to the message body as `envelope.model_dump(mode="json")`, and put
-   `type`, `dedupe_key` and `event_id` in headers. Add a builder to `TRANSPORTS`
-   in the contract suite (skipped when the broker is unreachable, like the
-   Postgres run) and get it passing unchanged. Each place the adapter cannot
-   meet a contract test is a decision to write down here, not a test to delete.
-3. **Relay the outbox to the broker.** Keep producers on `stage_event`. Run an
-   `OutboxDispatcher` over the existing `EventOutbox` whose default handler
-   publishes each envelope to the broker and returns once the broker has
-   acknowledged it. The dispatcher already acks only after its handler returns,
-   so the relay is at-least-once. Broker-side dedupe (`Nats-Msg-Id` /
-   `SET NX`) absorbs most relay redeliveries, and the consumer inbox absorbs the
-   rest.
-4. **Switch consumption.** In `build_outbox_dispatcher`, hand the dispatcher the
-   broker's `EventConsumer` instead of `build_event_outbox(...)`. That is the
-   only line in the worker that changes. To cut over, stop the old dispatchers,
-   start the relay, then start the broker consumers. Events still `pending` in
-   the outbox are relayed, not lost.
-5. **Move the operator surfaces.** Port `EventFailureStore` and `requeue` to the
-   DLQ streams (point 5 above), and keep the API routes as they are.
-6. **Leave alone:** `workflow.command` rows (`WorkflowCommandQueue`). They are a
-   command queue, not an event stream. A command runs as long as its graph does,
-   under a workflow lease, and the API enqueues it next to its own writes. They
-   stay on Postgres, and the relay must exclude them, as `build_event_outbox`'s
-   `exclude_types` already does. Also leave the consumer inbox
-   (`consumed_events`) alone: it commits with the effect.
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `EVENT_TRANSPORT` | `postgres` | `postgres` or `redis` |
+| `EVENT_BROKER_URL` | empty (uses `REDIS_URL`) | The broker |
+| `EVENT_BROKER_PASSWORD_FILE` | empty | A file holding the broker password, which replaces any in the URL. Read only when the transport is `redis`. |
+| `EVENT_BROKER_PREFIX` | `{personalos:events}` | Prefix of every broker key; the braces keep them in one cluster slot |
+| `EVENT_BROKER_RETENTION_SECONDS` | `604800` (7 days) | How long a delivered event and its dedupe key stay in the broker |
+
+With compose, `echo EVENT_TRANSPORT=redis >> .env.compose` and
+`docker compose --profile broker up -d`. The `broker` profile adds Redis on the
+internal network only, with a generated password, the append-only file and a
+health check ([CONTAINERS.md](CONTAINERS.md#optional-services)).
+
+What the worker does differently is in `bootstrap`. `build_event_consumer`
+hands the dispatcher the broker instead of the outbox, and `build_event_relay`
+adds the relay loop. Workflow commands stay on Postgres: they are a command
+queue run under workflow leases, not an event stream, and the relay leaves
+them out. The consumer inbox (`consumed_events`) stays too: it commits with
+the effect.
+
+**Cutting over.** Events still `pending` in the outbox when you switch to
+Redis are relayed, not lost. Switching back is safe once the broker's backlog
+is zero. An event still in the broker when the worker stops relaying is
+delivered only by a worker running with `EVENT_TRANSPORT=redis`.
+
+**Metrics.** The same series on both transports, so the N2 dashboards and
+alerts need no change:
+
+- `personalos.outbox.deliveries` and the `outbox_delivery` retries come from
+  `OutboxDispatcher`, which is the same code on both.
+- `personalos.outbox.backlog`, `personalos.outbox.oldest_pending.age` and
+  `personalos.outbox.parked` come from `build_event_backlog`. On Redis that is
+  the outbox's rows not yet relayed plus the broker's own, so an outage shows
+  up as a growing backlog and fires `OutboxBacklogGrowing`. If the broker
+  cannot be read, the gauges count the outbox alone and keep reporting.
+
+## What is not done
+
+- **The failures API and UI do not list events parked in the broker.** Use
+  `RedisEventTransport.parked()` and `requeue()` from a shell. Porting
+  `EventFailureStore` to read the dead-letter streams is the next step if the
+  broker is used in earnest.
+- **Subscription filters** (`exclude_types`) are not supported on the broker.
+  Nothing needs them: the relay already leaves out workflow commands.
+- **Redis Cluster and replication** are untested. Every key shares one hash
+  tag, so the scripts stay in one slot. The scripts build per-event keys
+  from that prefix instead of declaring them, which a single node and a
+  single-slot cluster accept.
 
 ## Adding a transport, in short
 
-Implement `EventPublisher` and `EventConsumer`, subclass `Delivery` to carry your
-receipt, decide nacks with `classify_failure`, add a builder to the contract
-suite, and wire it in `bootstrap`. If you find yourself importing
+Implement `EventPublisher` and `EventConsumer` in `personalos/transports/` (an
+effect layer: `domain`, `config` and `observability` only), subclass `Delivery`
+to carry your receipt, decide nacks with `classify_failure`, report a
+`TransportBacklog`, add a builder to the contract suite, and wire it in
+`bootstrap`. `RedisEventTransport` is the worked example. If you find yourself importing
 `OutboxEventModel` anywhere else, the boundary check will tell you that you are
 building the wrong thing.
 

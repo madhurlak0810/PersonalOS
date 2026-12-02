@@ -101,3 +101,10 @@ def _isolated_api_token(monkeypatch):
         yield path
     finally:
         shutil.rmtree(directory, ignore_errors=True)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Stop the `redis-server` the transport tests started, if they started one."""
+    from tests.support.redis_broker import close_redis_broker
+
+    close_redis_broker()

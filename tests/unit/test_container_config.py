@@ -306,3 +306,53 @@ def test_the_collector_exposes_metrics_for_prometheus_under_the_catalog_names():
     assert targets == ["otel-collector:8889"]
     defaults = (REPO / "deploy" / "compose.defaults.env").read_text().splitlines()
     assert "METRICS_ENABLED=true" in defaults
+
+
+# --- The event broker (docs/EVENT_TRANSPORT.md) ------------------------------------
+
+
+def test_the_event_broker_is_optional_behind_its_own_profile():
+    assert SERVICES["redis"]["profiles"] == ["broker"]
+    assert SERVICES["broker-password"]["profiles"] == ["broker"]
+    # Nothing selects it by default: the Postgres outbox is the default transport.
+    for name in APP_SERVICES:
+        assert "EVENT_TRANSPORT" not in SERVICES[name].get("environment", {}), name
+
+
+def test_the_event_broker_is_internal_only():
+    redis = SERVICES["redis"]
+
+    assert "ports" not in redis
+    assert "expose" not in redis
+    assert redis["networks"] == ["backend"]
+    assert SERVICES["broker-password"]["network_mode"] == "none"
+
+
+def test_the_event_broker_requires_a_generated_password_and_keeps_none_in_the_file():
+    redis = SERVICES["redis"]
+    command = [str(part) for part in redis["command"]]
+
+    # The password comes from the config file the one-shot generates.
+    assert command[:2] == ["redis-server", "/run/personalos-broker/redis.conf"]
+    assert "--requirepass" not in command
+    assert "requirepass" in SERVICES["broker-password"]["command"][-1]
+    assert "broker-password:/run/personalos-broker:ro" in redis["volumes"]
+    assert SERVICES["api"]["environment"]["EVENT_BROKER_PASSWORD_FILE"] == (
+        "/run/personalos-broker/password"
+    )
+    assert "@" not in SERVICES["api"]["environment"]["EVENT_BROKER_URL"]
+
+
+def test_the_event_broker_is_durable_hardened_and_health_checked():
+    redis = SERVICES["redis"]
+    command = [str(part) for part in redis["command"]]
+
+    assert command[command.index("--appendonly") + 1] == "yes"
+    assert command[command.index("--appendfsync") + 1] == "always"
+    assert "redis-data:/data" in redis["volumes"]
+    assert redis["read_only"] is True and redis["cap_drop"] == ["ALL"]
+    assert redis["user"] == "999:999"
+    assert "redis-cli ping" in " ".join(redis["healthcheck"]["test"])
+    for name in ("api", "worker"):
+        dependency = SERVICES[name]["depends_on"]["redis"]
+        assert dependency == {"condition": "service_healthy", "required": False}, name
