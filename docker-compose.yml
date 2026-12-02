@@ -8,6 +8,9 @@
 #                   encrypted backup and data retention (docs/BACKUP_AND_RETENTION.md)
 #   otel-collector  receives the API's and worker's traces (internal only)
 #   ollama          optional, `--profile ollama`: local models and embeddings
+#   redis,          optional, `--profile broker`: the Redis event broker, used
+#   broker-password   with EVENT_TRANSPORT=redis (docs/EVENT_TRANSPORT.md);
+#                     internal network only, password generated on first run
 #   ui              optional, `--profile ui`: the operator UI, on 127.0.0.1 only
 #   prometheus,     optional, `--profile monitoring`: metrics, alert rules,
 #   alertmanager,     alert delivery to a local log, and the dashboards on
@@ -64,9 +67,14 @@ x-app: &app
     API_HOST: 0.0.0.0
     API_PORT: "8000"
     BACKUP_DIR: /var/lib/personalos/backups
+    # Used only with EVENT_TRANSPORT=redis (set it in .env.compose) and
+    # `--profile broker`; the default transport is the Postgres outbox.
+    EVENT_BROKER_URL: redis://redis:6379/0
+    EVENT_BROKER_PASSWORD_FILE: /run/personalos-broker/password
   volumes:
     - personalos-secrets:/var/lib/personalos/secrets
     - db-password:/run/personalos-db:ro
+    - broker-password:/run/personalos-broker:ro
     # Encrypted backups. A named volume by default; set PERSONALOS_BACKUP_DIR
     # to a host directory (outside the repository, writable by uid 10001) to
     # have them land somewhere you copy off the machine.
@@ -163,6 +171,10 @@ services:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
+      # Only with `--profile broker`; ignored otherwise.
+      redis:
+        condition: service_healthy
+        required: false
       # The collector image has no shell for a health check, and an absent
       # collector only means spans are dropped, so started is enough.
       otel-collector:
@@ -179,6 +191,10 @@ services:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
+      # Only with `--profile broker`; ignored otherwise.
+      redis:
+        condition: service_healthy
+        required: false
       otel-collector:
         condition: service_started
 
@@ -191,6 +207,79 @@ services:
       - ./deploy/otel/collector.yaml:/etc/otelcol/collector.yaml:ro
     # Internal only. To export to a backend outside the stack, add `egress`.
     networks: [backend]
+
+  broker-password:
+    # Like `db-password`: on first run, writes a random broker password, and
+    # the one-line Redis config that requires it, into the `broker-password`
+    # volume. No network at all.
+    profiles: [broker]
+    <<: *hardening
+    build:
+      context: .
+      target: api
+    network_mode: none
+    restart: "no"
+    healthcheck:
+      disable: true
+    volumes:
+      - broker-password:/var/lib/personalos/broker
+    command:
+      - python
+      - -c
+      - |
+        import os, secrets
+        directory = "/var/lib/personalos/broker"
+        if not os.path.exists(os.path.join(directory, "password")):
+            password = secrets.token_hex(32)
+            for name, text in (("password", password), ("redis.conf", "requirepass " + password)):
+                path = os.path.join(directory, name)
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o444)
+                os.write(fd, (text + "\n").encode())
+                os.close(fd)
+            print("generated the broker password")
+        else:
+            print("broker password already present")
+
+  redis:
+    # The event broker for EVENT_TRANSPORT=redis. The outbox stays the source
+    # of truth; the worker relays committed rows here (docs/EVENT_TRANSPORT.md).
+    # Password required, internal network only and no `ports:`. Every write is
+    # fsynced before it is acknowledged, so an event the relay saw stored
+    # survives a crash.
+    profiles: [broker]
+    image: redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    <<: *hardening
+    restart: unless-stopped
+    # The image's own `redis` user, so its entrypoint needs no root to chown
+    # the data directory or to drop privileges.
+    user: "999:999"
+    command:
+      - redis-server
+      - /run/personalos-broker/redis.conf
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - always
+      - --save
+      - ""
+      - --protected-mode
+      - "yes"
+    volumes:
+      - redis-data:/data
+      - broker-password:/run/personalos-broker:ro
+    # Internal network only: nothing on the host can reach it.
+    networks: [backend]
+    depends_on:
+      broker-password:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - REDISCLI_AUTH="$$(cat /run/personalos-broker/password)" redis-cli ping | grep -q PONG
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
 
   ollama:
     profiles: [ollama]
@@ -355,6 +444,8 @@ volumes:
   # includes `personalos-backups`: copy backups off first.
   postgres-data:
   db-password:
+  broker-password:
+  redis-data:
   personalos-secrets:
   personalos-backups:
   ollama-models:

@@ -94,6 +94,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev,test]"
+      - name: Install redis-server
+        # For the Redis event transport's tests: a real broker they start,
+        # SIGKILL and restart (tests/support/redis_broker.py).
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends redis-server
       - name: Boundary tests
         run: pytest tests/architecture -v
       - name: Node contract gate
@@ -112,6 +116,15 @@ jobs:
         run: pytest tests/adversarial -v
       - name: Recovery scenarios and duplicate side-effect rate
         run: pytest tests/graph_scenarios/test_recovery_scenarios.py -v
+      - name: Event transport contract (Postgres outbox and Redis)
+        # Every transport passes the same suite; the Redis runs use the
+        # redis-server installed above, which the broker-kill tests SIGKILL.
+        # A transport skipped for want of its server fails the step: here
+        # each one must actually run. (The in-memory transport skipping the
+        # restart test is expected: it holds nothing across a restart.)
+        run: |
+          pytest tests/contracts/test_event_transport.py tests/unit/test_event_relay.py -v -rs | tee transport.log
+          ! grep -E "^SKIPPED.*(Postgres|Redis|redis|SIGKILL|cannot be (killed|restarted))" transport.log
       - name: Quality metrics gate
         # The golden set on the `rules` config. Fails on a baseline
         # regression, an unsafe adversarial case, or a critical bound in

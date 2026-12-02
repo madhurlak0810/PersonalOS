@@ -101,6 +101,9 @@ test = [
     "faker>=20.0",
     # tests/unit/test_container_config.py reads the compose files.
     "pyyaml>=6.0",
+    # The Redis event transport's tests, where no redis-server is installed
+    # (tests/support/redis_broker.py); `lua` runs its scripts.
+    "fakeredis[lua]>=2.26",
 ]
 
 [tool.setuptools]

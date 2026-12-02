@@ -13,6 +13,9 @@ One worker runs three loops side by side, all against the same database:
   queued start, resume or retry and run it under the workflow's lease.
 - **Outbox events** (`apps.worker.outbox_dispatcher.OutboxDispatcher.run`):
   deliver each event to its consumer, which may queue a workflow command.
+  With `EVENT_TRANSPORT=redis` a fourth loop, the outbox relay
+  (`apps.worker.event_relay.OutboxRelay.run`), publishes committed outbox
+  rows to the broker, and the dispatcher delivers from the broker instead.
 - **Scheduled sweeps** (`apps.worker.scheduler.Scheduler`): fire follow-up
   checkpoints that came due, stall quiet applications, expire unanswered
   approvals, and poll Gmail for in-scope recruiter mail when it is configured.
@@ -47,6 +50,7 @@ from uuid import UUID
 from langgraph.config import get_config
 
 from apps.worker.checkpoint_monitor import CheckpointConditionEvaluator, PendingCheckpointMonitor
+from apps.worker.event_relay import OutboxRelay, build_event_relay
 from apps.worker.health_monitor import GatedSweep, HealthGate, IntegrationHealthMonitor
 from apps.worker.heartbeat import Heartbeat
 from apps.worker.outbox_dispatcher import OutboxDispatcher, build_outbox_dispatcher
@@ -435,6 +439,7 @@ class Worker:
         dispatcher: OutboxDispatcher | None = None,
         scheduler: Scheduler | None = None,
         idle_seconds: float = 1.0,
+        relay: OutboxRelay | None = None,
         gate: HealthGate | None = None,
         after_run: AfterRun | None = None,
         heartbeat: Heartbeat | None = None,
@@ -444,6 +449,9 @@ class Worker:
         `heartbeat`, when given, runs beside the other loops so a container
         health check can tell the worker is alive (`apps.worker.heartbeat`).
 
+        `relay`, when given, publishes outbox rows to the event broker the
+        dispatcher then delivers from (`apps.worker.event_relay`).
+
         `gate` is the circuit breaker commands pass through before they run.
         `after_run` follows each command that ran; by default, the
         `PlanStepResumer` that wakes a plan parked on the step thread a
@@ -452,6 +460,7 @@ class Worker:
         self.commands = commands
         self.runners = dict(runners)
         self.dispatcher = dispatcher
+        self.relay = relay
         self.scheduler = scheduler
         self.idle_seconds = idle_seconds
         self.gate = gate
@@ -479,6 +488,8 @@ class Worker:
                 "this worker has no graphs wired; workflow commands stay queued for a "
                 "worker that can run them"
             )
+        if self.relay is not None:
+            loops.append(self.relay.run(stop, idle_seconds=self.idle_seconds))
         if self.dispatcher is not None:
             loops.append(self.dispatcher.run(stop, idle_seconds=self.idle_seconds))
         if self.scheduler is not None:
@@ -655,6 +666,7 @@ def build_worker(
         commands=build_worker_command_queue(session_factory, lease_ttl_seconds=lease_ttl_seconds),
         runners=graphs.runners,
         dispatcher=build_outbox_dispatcher(session_factory),
+        relay=build_event_relay(session_factory),
         scheduler=build_scheduler(session_factory, graphs, clock=clock, gate=gate),
         idle_seconds=settings.worker_idle_seconds if idle_seconds is None else idle_seconds,
         gate=gate,

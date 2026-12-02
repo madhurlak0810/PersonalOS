@@ -1876,7 +1876,7 @@ These fill in the ports the worker reports as unbound at startup.
 | N1 | Container images and compose (done) | `docker compose up` starts the API, the worker, Postgres with pgvector, and a collector; see [docs/CONTAINERS.md](docs/CONTAINERS.md) |
 | N2 | Dashboards and alerts (done) | `docker compose --profile monitoring up` adds Prometheus, Alertmanager and Grafana with dashboards and alert rules as code; see [docs/METRICS.md](docs/METRICS.md) and [docs/ALERTS.md](docs/ALERTS.md) |
 | N3 | Backup and data retention (done) | Encrypted, rotated backups the worker takes daily and `cli backup` takes and restores, with every restore migrating to head. Retention per data class, never the audit trail, and `cli purge`. See [docs/BACKUP_AND_RETENTION.md](docs/BACKUP_AND_RETENTION.md) |
-| N4 | Second event transport (optional) | A NATS JetStream or Redis Streams adapter passes the transport contract tests |
+| N4 | Second event transport (optional) (done) | A Redis adapter behind the same ports passes the shared transport contract suite, fed from the outbox by a relay and selected with `EVENT_TRANSPORT=redis` (`docker compose --profile broker`); Postgres stays the default. Redis over NATS JetStream because the lease, backoff and stale-ack rules run unchanged in Lua against the transport's clock. See [docs/EVENT_TRANSPORT.md](docs/EVENT_TRANSPORT.md) |
 
 ### Not yet in the backlog
 
@@ -1893,7 +1893,9 @@ them:
 
 ### Open questions
 
-- Is a second event transport (N4) still wanted, or can it be closed?
+- None open. (N4, the second event transport, was kept and built: the outbox
+  stays the default and the source of truth, and the Redis broker is opt-in
+  for a future multi-process or multi-machine setup.)
 
 ---
 

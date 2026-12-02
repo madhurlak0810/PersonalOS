@@ -6,12 +6,16 @@ Each test runs once per transport in `TRANSPORTS`:
 - `outbox-sqlite`: `EventOutbox` over SQLite, the conditional-UPDATE claim;
 - `outbox-postgres`: `EventOutbox` over a scratch schema on the configured
   Postgres, the `SELECT ... FOR UPDATE SKIP LOCKED` claim. Skipped when no
-  Postgres is reachable (CI runs one).
+  Postgres is reachable (CI runs one);
+- `redis`: `personalos.transports.RedisEventTransport`, under a key prefix of
+  its own on the session's Redis (`tests.support.redis_broker`: a real
+  `redis-server` when one is installed -- CI installs one -- else `fakeredis`).
+  Skipped when there is neither.
 
-A new transport (NATS JetStream, Redis Streams) joins by adding a builder to
-`TRANSPORTS`; it is done when this file passes for it unchanged. What the
-suite asserts, and what it deliberately does not, is written up in
-`docs/EVENT_TRANSPORT.md` -- in particular:
+A new transport joins by adding a builder to `TRANSPORTS`; it is done when
+this file passes for it unchanged. What the suite asserts, and what it
+deliberately does not, is written up in `docs/EVENT_TRANSPORT.md` -- in
+particular:
 
 - **Ordering** is asserted only for one consumer settling one event at a
   time: ready events come out in publish order, and an event backing off
@@ -26,6 +30,10 @@ suite asserts, and what it deliberately does not, is written up in
   still deduplicate.
 - **Nack** redelivers after backoff, dead-letters a spent or terminal
   failure, and quarantines a poison one; a stale delivery settles nothing.
+- **A restart loses nothing.** Each durable transport says how it restarts:
+  the database ones drop every connection, the Redis one kills its broker
+  (`SIGKILL`, when the tests run their own `redis-server`). Whatever was
+  published comes back, and nothing acked comes back twice.
 """
 
 import asyncio
@@ -36,9 +44,9 @@ from datetime import datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import Column, Integer, String, create_engine, text
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import declarative_base, sessionmaker
 
 from apps.worker.outbox_dispatcher import OutboxDispatcher
 from personalos.config import settings
@@ -52,14 +60,18 @@ from personalos.domain.event_transport import (
 from personalos.domain.events import EventEnvelope
 from personalos.domain.retry_policy import EVENT_DELIVERY
 from personalos.events.memory import InMemoryEventTransport
+from personalos.persistence.event_inbox import IdempotentConsumer
 from personalos.persistence.event_outbox import EventOutbox
 from personalos.persistence.models import (
     Base,
+    ConsumedEventModel,
     OutboxEventModel,
     UserModel,
     WorkflowModel,
     WorkflowRunModel,
 )
+from personalos.transports import RedisEventTransport
+from tests.support.redis_broker import drop_prefix, redis_broker, unique_prefix
 
 T0 = datetime(2026, 10, 27, 9, 0)
 VISIBILITY_TIMEOUT = timedelta(minutes=5)
@@ -81,12 +93,17 @@ class Clock:
         self.now += delta
 
 
+#: Takes a transport down and brings it back, keeping what it made durable.
+Restart = Callable[[], None]
+
+
 @dataclass
 class Harness:
-    """One transport under test, and the clock it reads."""
+    """One transport under test, the clock it reads, and how to restart it."""
 
     transport: EventTransport
     clock: Clock
+    restart: Restart | None = None
 
     def lapse_lease(self) -> None:
         self.clock.advance(VISIBILITY_TIMEOUT + timedelta(seconds=1))
@@ -101,22 +118,23 @@ def _options(clock: Clock) -> dict:
     }
 
 
-def _memory(clock: Clock, tmp_path) -> Iterator[EventTransport]:
-    yield InMemoryEventTransport(**_options(clock))
+def _memory(clock: Clock, tmp_path) -> Iterator[tuple[EventTransport, Restart | None]]:
+    # Nothing to restart: it is a test double, and holds nothing past its process.
+    yield InMemoryEventTransport(**_options(clock)), None
 
 
-def _outbox_sqlite(clock: Clock, tmp_path) -> Iterator[EventTransport]:
+def _outbox_sqlite(clock: Clock, tmp_path) -> Iterator[tuple[EventTransport, Restart | None]]:
     # A busy timeout so racing consumers queue on SQLite's file lock instead of
     # failing with "database is locked".
     engine = create_engine(f"sqlite:///{tmp_path / 'contract.db'}", connect_args={"timeout": 30})
     Base.metadata.create_all(engine)
     try:
-        yield EventOutbox(sessionmaker(bind=engine), **_options(clock))
+        yield EventOutbox(sessionmaker(bind=engine), **_options(clock)), engine.dispose
     finally:
         engine.dispose()
 
 
-def _outbox_postgres(clock: Clock, tmp_path) -> Iterator[EventTransport]:
+def _outbox_postgres(clock: Clock, tmp_path) -> Iterator[tuple[EventTransport, Restart | None]]:
     engine = create_engine(settings.database_url, pool_size=10)
     if engine.dialect.name != "postgresql":
         pytest.skip("the Postgres outbox contract run needs a Postgres DATABASE_URL")
@@ -142,17 +160,36 @@ def _outbox_postgres(clock: Clock, tmp_path) -> Iterator[EventTransport]:
         ],
     )
     try:
-        yield EventOutbox(sessionmaker(bind=scoped), **_options(clock))
+        # A restart drops every pooled connection; the rows are the server's.
+        yield EventOutbox(sessionmaker(bind=scoped), **_options(clock)), engine.dispose
     finally:
         with engine.begin() as conn:
             conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
         engine.dispose()
 
 
+def _redis(clock: Clock, tmp_path) -> Iterator[tuple[EventTransport, Restart | None]]:
+    broker = redis_broker()
+    client = broker.client()
+    prefix = unique_prefix()
+
+    def restart() -> None:
+        broker.kill()
+        broker.restart()
+
+    try:
+        yield RedisEventTransport(client, prefix=prefix, **_options(clock)), restart
+    finally:
+        broker.ensure_up()
+        drop_prefix(client, prefix)
+        client.close()
+
+
 TRANSPORTS = {
     "memory": _memory,
     "outbox-sqlite": _outbox_sqlite,
     "outbox-postgres": _outbox_postgres,
+    "redis": _redis,
 }
 
 
@@ -160,7 +197,8 @@ TRANSPORTS = {
 def harness(request, tmp_path) -> Iterator[Harness]:
     clock = Clock()
     builder = TRANSPORTS[request.param](clock, tmp_path)
-    yield Harness(next(builder), clock)
+    transport, restart = next(builder)
+    yield Harness(transport, clock, restart)
     builder.close()
 
 
@@ -520,4 +558,86 @@ def test_a_handler_failure_goes_back_through_nack(harness: Harness):
     assert asyncio.run(dispatcher.process_next())
     assert calls == 2
     harness.lapse_lease()
+    assert harness.transport.claim() is None
+
+
+# --- Duplicates and restarts -------------------------------------------------------
+
+_Counted = declarative_base()
+
+
+class _Counter(_Counted):
+    """A state change a consumer makes: one row per fact, counting its applications."""
+
+    __tablename__ = "contract_counter"
+
+    dedupe_key = Column(String(255), primary_key=True)
+    applied = Column(Integer, nullable=False, default=0)
+
+
+def test_a_duplicate_delivery_of_the_same_event_produces_one_state_change(
+    harness: Harness, tmp_path
+):
+    # The effect's own database, with the consumer inbox in it, as in production.
+    engine = create_engine(f"sqlite:///{tmp_path / 'effects.db'}")
+    Base.metadata.create_all(engine, tables=[ConsumedEventModel.__table__])
+    _Counted.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine)
+    inbox = IdempotentConsumer(sessions, "contract-counter")
+
+    def count(session, envelope: EventEnvelope) -> None:
+        row = session.get(_Counter, envelope.dedupe_key)
+        if row is None:
+            session.add(_Counter(dedupe_key=envelope.dedupe_key, applied=1))
+        else:
+            row.applied += 1
+
+    async def handler(envelope: EventEnvelope) -> None:
+        inbox.consume(envelope, count)
+
+    envelope = _envelope("fact:counted")
+    harness.transport.publish(envelope)
+    # A producer retrying after a crash: the same fact, a fresh copy.
+    harness.transport.publish(_envelope("fact:counted", payload={"retry": True}))
+
+    # Delivered and applied, then the worker dies before it acks.
+    first = harness.transport.claim()
+    asyncio.run(handler(first.envelope))
+    harness.lapse_lease()
+    # The redelivery, through the dispatcher a worker runs.
+    delivered = asyncio.run(OutboxDispatcher(harness.transport, {}, default=handler).drain())
+    # And a stale copy of the first delivery, handled again by a confused worker.
+    asyncio.run(handler(first.envelope))
+
+    assert delivered == 1
+    session = sessions()
+    try:
+        assert [(row.dedupe_key, row.applied) for row in session.query(_Counter)] == [
+            ("fact:counted", 1)
+        ]
+        assert session.query(ConsumedEventModel).count() == 1
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_a_restart_loses_no_event_and_redelivers_no_acked_one(harness: Harness):
+    if harness.restart is None:
+        pytest.skip("this transport holds nothing across a restart")
+    for key in ("fact:acked", "fact:leased", "fact:waiting"):
+        harness.transport.publish(_envelope(key))
+    harness.transport.ack(harness.transport.claim())
+    leased = harness.transport.claim()  # ...and its consumer dies with the broker.
+    assert leased.envelope.dedupe_key == "fact:leased"
+
+    harness.restart()
+    harness.lapse_lease()
+
+    seen = []
+    while (delivery := harness.transport.claim()) is not None:
+        seen.append((delivery.envelope.dedupe_key, delivery.attempt))
+        assert harness.transport.ack(delivery)
+    assert seen == [("fact:leased", 2), ("fact:waiting", 1)]
+    # Published again after the restart: still a duplicate of what it held.
+    assert harness.transport.publish(_envelope("fact:acked")).duplicate
     assert harness.transport.claim() is None

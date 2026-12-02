@@ -276,6 +276,23 @@ docker compose logs -f alert-receiver
 | `PERSONALOS_GRAFANA_PORT` | `3000` | Host port for Grafana (still on 127.0.0.1). |
 | `PERSONALOS_ALERTMANAGER_CONFIG` | `./deploy/alertmanager/alertmanager.yml` | An Alertmanager config of your own, to add an external channel ([ALERTS.md](ALERTS.md#sending-alerts-elsewhere)). |
 
+**A Redis event broker** (optional; the default transport is the Postgres
+outbox, and most installs never need this). The `broker` profile adds Redis on
+the internal network only, with a password generated on first run into the
+`broker-password` volume, an append-only file fsynced on every write, and a
+health check. Select it in `.env.compose`; the worker then relays committed
+outbox events to Redis and delivers from there. See
+[EVENT_TRANSPORT.md](EVENT_TRANSPORT.md).
+
+```bash
+echo EVENT_TRANSPORT=redis >> .env.compose
+docker compose --profile broker up -d
+```
+
+To go back, remove the line and run `docker compose up -d`. Events still in
+the broker are delivered only while the worker runs with `EVENT_TRANSPORT=redis`,
+so let its backlog reach zero first (`personalos.outbox.backlog`).
+
 **Traces**: the collector prints a summary of each batch to its log
 (`docker compose logs -f otel-collector`). To send traces to Jaeger, Tempo
 or a vendor, add an exporter in `deploy/otel/collector.yaml`, and add the
@@ -290,6 +307,8 @@ or a vendor, add an exporter in `deploy/otel/collector.yaml`, and add the
 | `personalos_personalos-secrets` | the API token and secrets PersonalOS writes (refresh tokens, the backup key) |
 | `personalos_personalos-backups` | encrypted database backups, unless `PERSONALOS_BACKUP_DIR` names a host directory ([backups](BACKUP_AND_RETENTION.md)) |
 | `personalos_ollama-models` | downloaded Ollama models |
+| `personalos_redis-data` | the event broker's append-only file (`broker` profile) |
+| `personalos_broker-password` | the generated broker password and the Redis config that requires it |
 | `personalos_prometheus-data` | metrics history (15 days) |
 | `personalos_alertmanager-data` | silences and notification state |
 | `personalos_grafana-data` | Grafana's own database (the dashboards themselves are files) |

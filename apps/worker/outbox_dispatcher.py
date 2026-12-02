@@ -3,10 +3,13 @@
 `OutboxDispatcher.process_next` is one delivery: claim the next ready event
 from an `EventConsumer`, hand its envelope to the handler registered for its
 type (or the default handler, typically `EventRouter`), then `ack` it. The
-dispatcher knows the transport only through that port: in production it is
-the Postgres outbox (`EventOutbox`, built by `build_event_outbox`), whose claim
-is `SELECT ... FOR UPDATE SKIP LOCKED`, so any number of dispatchers can run
-against the same database at once and each row goes to one of them.
+dispatcher knows the transport only through that port: by default it is the
+Postgres outbox (`EventOutbox`), whose claim is
+`SELECT ... FOR UPDATE SKIP LOCKED`, so any number of dispatchers can run
+against the same database at once and each row goes to one of them. With
+`EVENT_TRANSPORT=redis` it is the Redis broker that the outbox relay
+(`apps.worker.event_relay`) feeds. `build_event_consumer` picks; nothing here
+or in a handler changes.
 
 What a dispatcher promises is *at-least-once*, not exactly-once. It acks only
 after its handler returns, so a crash in between -- after the effect, before
@@ -45,7 +48,7 @@ from apps.worker.event_routing import (
 )
 from personalos.bootstrap import (
     build_correlated_wait_lookup,
-    build_event_outbox,
+    build_event_consumer,
     build_idempotent_consumer,
     build_integration_health_store,
     build_workflow_command_queue,
@@ -223,7 +226,7 @@ def build_outbox_dispatcher(
         partial(register_inbound_email_thread, registry=registry),
     )
     return OutboxDispatcher(
-        build_event_outbox(session_factory),
+        build_event_consumer(session_factory),
         {
             EventType.APPLICATION_TRANSITION_REQUESTED: transitions,
             EventType.CALENDAR_EVENT_CHANGED: calendar_changes,
