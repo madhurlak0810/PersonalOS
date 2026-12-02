@@ -591,7 +591,8 @@ PersonalOS/
 │   ├── ALERTS.md                  # alert delivery and one runbook per alert
 │   ├── AUTHORIZATION.md           # scopes, system identities, actor-scoped stores
 │   ├── LIMITS.md                  # rate limits, concurrency caps, request limits
-│   ├── EVENT_TRANSPORT.md         # the outbox transport and how to swap it
+│   ├── EVENT_TRANSPORT.md         # the outbox transport and the optional Redis broker
+│   ├── JOB_DISCOVERY_GAP_ANALYSIS.md # continuous ATS crawling and resume alignment: gaps and plan
 │   ├── ADDING_A_DOMAIN.md         # classifier labels, golden cases, policy rows, subgraph wiring
 │   └── quickstart/                # sample resume and profile for the quick start
 │
