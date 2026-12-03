@@ -7,6 +7,10 @@ adapter talks to them the same polite, defensive way:
   `min_interval` seconds apart, across every board it watches. A `Retry-After`
   pushes that floor out for the whole adapter, not only the request that got
   it, so a rate-limited board is left alone rather than hit by the next call.
+  Given a `HostPacer` (the background crawl's, `apps.worker.discovery`), the
+  spacing is kept per *host* instead, and shared with every other crawl and
+  every other worker: many boards share one API host, and it is the host
+  that is being asked to bear the load.
 - **Retried with backoff.** A transport error, a 429 or a 5xx is retried under
   the `READ` budget from `personalos.domain.retry_policy`: exponential
   backoff with jitter, never sooner than the board's `Retry-After`. A
@@ -30,9 +34,11 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
+from personalos.domain.discovery import HostPacer
 from personalos.domain.retry_policy import READ, RetryPolicy
 from personalos.providers.base import ProviderUnavailable
 
@@ -105,16 +111,21 @@ class ProviderHttp:
         now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         sleep: Sleep = asyncio.sleep,
         rand: Callable[[], float] = random.random,
+        pacer: HostPacer | None = None,
     ):
         """Take the adapter's name (for messages) and its pacing.
 
         `client` is reused when given (tests pass one over a mock transport);
-        otherwise each request opens and closes its own.
+        otherwise each request opens and closes its own. `pacer`, when given,
+        spaces requests per host at `min_interval` (or a slower configured
+        pace) across every user of that pacer, in place of this instance's
+        own limiter.
         """
         self.provider = provider
         self.retry_policy = retry_policy
         self.max_retry_after = max_retry_after
         self.limiter = RateLimiter(min_interval, clock=clock, sleep=sleep)
+        self.pacer = pacer
         self._client = client
         self._timeout = timeout
         self._now = now
@@ -135,9 +146,10 @@ class ProviderHttp:
 
     async def _request(self, method: str, url: str, **kwargs: Any) -> Any:
         attempt = 0
+        host = (urlsplit(url).hostname or "").lower()
         while True:
             attempt += 1
-            await self.limiter.acquire()
+            await self._pace(host)
             try:
                 response = await self._send(method, url, **kwargs)
             except httpx.TransportError as exc:
@@ -147,7 +159,7 @@ class ProviderHttp:
                     return None
                 if response.is_success:
                     return self._json(response, url)
-                failure = self._retryable_failure(response, url)
+                failure = await self._retryable_failure(response, url, host)
 
             if not self.retry_policy.allows_retry(attempt):
                 raise failure
@@ -173,11 +185,21 @@ class ProviderHttp:
                 f"{self.provider} answered {url} with a body that is not JSON"
             ) from exc
 
-    def _retryable_failure(self, response: httpx.Response, url: str) -> ProviderUnavailable:
+    async def _pace(self, host: str) -> None:
+        """Wait for this request's slot: per host through the pacer, else per adapter."""
+        if self.pacer is None:
+            await self.limiter.acquire()
+        else:
+            await self.pacer.acquire(host, self.limiter.min_interval)
+
+    async def _retryable_failure(
+        self, response: httpx.Response, url: str, host: str
+    ) -> ProviderUnavailable:
         """The failure a non-2xx answer is, raised now if retrying cannot help.
 
-        A `Retry-After` holds back every later request from this adapter, even
-        when the call gives up instead of waiting it out.
+        A `Retry-After` holds back every later request from this adapter (and,
+        with a pacer, every request to that host from anyone), even when the
+        call gives up instead of waiting it out.
         """
         retry_after = parse_retry_after(response.headers.get("Retry-After"), self._now())
         failure = ProviderUnavailable(
@@ -190,6 +212,8 @@ class ProviderHttp:
             raise failure
         if retry_after is not None:
             self.limiter.defer(retry_after)
+            if self.pacer is not None:
+                await self.pacer.defer(host, retry_after)
             if retry_after > self.max_retry_after:
                 raise failure
         return failure

@@ -25,6 +25,8 @@ POSTGRES_DRIVER = "psycopg2"
 
 #: The event transports `EVENT_TRANSPORT` may name (docs/EVENT_TRANSPORT.md).
 EVENT_TRANSPORTS = ("postgres", "redis")
+#: Where background discovery may keep its working state (`DISCOVERY_STATE`).
+DISCOVERY_STATES = ("auto", "redis", "memory")
 
 
 def _with_password(url: str, password: str) -> str:
@@ -74,6 +76,38 @@ class Settings(BaseSettings):
     event_broker_prefix: str = "{personalos:events}"
     # How long a delivered event, and its publish-dedupe key, stays in the broker.
     event_broker_retention_seconds: int = 7 * 24 * 3600
+
+    # Background job discovery (`apps.worker.discovery`): the worker crawls
+    # every enabled board in `job_boards` on its interval and stores the
+    # postings; a Job Search run reads them back instead of calling boards.
+    discovery_enabled: bool = True
+    # Where the crawl keeps its queue, board locks and per-host pacing.
+    # `redis`: on the event broker (EVENT_BROKER_URL / REDIS_URL and its
+    # password file), under DISCOVERY_REDIS_PREFIX, shared by every worker.
+    # `memory`: in this process. `auto`: redis when EVENT_TRANSPORT=redis.
+    # Either way Postgres decides what is due and who holds a board, so
+    # losing this state costs at most a re-crawl, never data.
+    discovery_state: str = "auto"
+    discovery_redis_prefix: str = "{personalos:discovery}"
+    # How often the sweep queues the boards that are due.
+    discovery_sweep_seconds: float = 60
+    # Crawls one worker runs at once (each paced per host).
+    discovery_concurrency: int = 4
+    # A board's interval is stretched by up to this fraction, fixed per cycle.
+    discovery_jitter_fraction: float = 0.1
+    # A board never crawled is due within this long of being added.
+    discovery_initial_spread_seconds: float = 300
+    # The longest a failing board's doubling backoff grows to.
+    discovery_max_backoff_seconds: float = 7 * 24 * 3600
+    # How long a crawl may hold a board before another worker takes it over.
+    discovery_lease_seconds: float = 15 * 60
+    # Most postings one crawl of one board keeps.
+    discovery_max_postings_per_board: int = 2000
+    # A run reads postings a crawl listed within this many days.
+    discovery_posting_window_days: int = 14
+    # Slower spacing for particular hosts, in seconds, as JSON:
+    # {"boards-api.greenhouse.io": 1.0}. Never faster than the adapter's own.
+    discovery_host_intervals: dict[str, float] = {}
 
     # API. Loopback by default. Every route but `/health` needs a bearer token
     # (see `apps.api.auth`); the API refuses to bind a non-loopback address
@@ -379,6 +413,22 @@ class Settings(BaseSettings):
         if value.startswith(prefix):
             return f"postgresql+{POSTGRES_DRIVER}://{value[len(prefix) :]}"
         return value
+
+    @field_validator("discovery_state")
+    @classmethod
+    def _a_known_discovery_state(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in DISCOVERY_STATES:
+            raise ValueError(
+                f"DISCOVERY_STATE must be one of {', '.join(DISCOVERY_STATES)}, not {value!r}"
+            )
+        return normalized
+
+    def discovery_uses_redis(self) -> bool:
+        """Whether the crawl's working state lives on the broker's Redis."""
+        if self.discovery_state == "auto":
+            return self.event_transport == "redis"
+        return self.discovery_state == "redis"
 
     @field_validator("event_transport")
     @classmethod

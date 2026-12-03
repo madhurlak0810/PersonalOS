@@ -18,6 +18,7 @@ from typing import Any
 
 import httpx
 
+from personalos.domain.discovery import BoardListing
 from personalos.domain.job_boards import CrawlRecorder, CrawlStatus
 from personalos.domain.job_search import RawPosting, SearchProfile
 from personalos.providers.base import ProviderUnavailable, record_crawl
@@ -84,20 +85,16 @@ class AshbyProvider:
         failed: list[str] = []
         for board, company in self.boards.items():
             try:
-                jobs = await self._jobs(board)
+                listing = await list_board(self.http, board, company)
             except ProviderUnavailable:
                 logger.warning("ashby board '%s' failed during search", board, exc_info=True)
                 record_crawl(self.recorder, self.name, board, CrawlStatus.FAILED)
                 failed.append(board)
                 continue
-            if jobs is None:
-                record_crawl(self.recorder, self.name, board, CrawlStatus.NOT_FOUND)
-                continue
-            record_crawl(self.recorder, self.name, board, CrawlStatus.OK, posting_count=len(jobs))
-            for job in jobs:
-                payload = self._to_payload(job, board, company)
-                if matches(payload, profile):
-                    postings.append(RawPosting(provider=self.name, payload=payload))
+            record_crawl(
+                self.recorder, self.name, board, listing.status, posting_count=listing.posting_count
+            )
+            postings.extend(raw for raw in listing.postings if matches(raw.payload, profile))
         if failed and len(failed) == len(self.boards):
             raise ProviderUnavailable(f"no ashby board answered: {', '.join(failed)}")
         return postings
@@ -120,13 +117,7 @@ class AshbyProvider:
 
     async def _jobs(self, board: str) -> list[Mapping[str, Any]] | None:
         """The board's listed postings, as objects; `None` if there is no such board."""
-        body = await self.http.get_json(
-            f"{BASE_URL}/{board}", params={"includeCompensation": "true"}
-        )
-        if body is None:
-            return None
-        jobs = (mapping(job) for job in items(mapping(body).get("jobs")))
-        return [job for job in jobs if job and job.get("isListed") is not False]
+        return await _listed_jobs(self.http, board)
 
     @staticmethod
     def _to_payload(job: Mapping[str, Any], board: str, company: str) -> dict[str, Any]:
@@ -157,6 +148,35 @@ class AshbyProvider:
         }
 
 
+async def _listed_jobs(http: ProviderHttp, board: str) -> list[Mapping[str, Any]] | None:
+    """A board's listed postings, as objects; `None` if there is no such board."""
+    body = await http.get_json(f"{BASE_URL}/{board}", params={"includeCompensation": "true"})
+    if body is None:
+        return None
+    jobs = (mapping(job) for job in items(mapping(body).get("jobs")))
+    return [job for job in jobs if job and job.get("isListed") is not False]
+
+
+async def list_board(http: ProviderHttp, board: str, company: str) -> BoardListing:
+    """Every listed posting on one Ashby board, unfiltered.
+
+    `NOT_FOUND` when Ashby says there is no such board. Raises
+    `ProviderUnavailable` when the board could not be read.
+    """
+    if not _BOARD.match(board):
+        raise ValueError(f"invalid ashby board name: {board}")
+    jobs = await _listed_jobs(http, board)
+    if jobs is None:
+        return BoardListing(CrawlStatus.NOT_FOUND)
+    postings = tuple(
+        RawPosting(
+            provider=AshbyProvider.name, payload=AshbyProvider._to_payload(job, board, company)
+        )
+        for job in jobs
+    )
+    return BoardListing(CrawlStatus.OK, postings, posting_count=len(jobs))
+
+
 def _annual_salary(compensation: Mapping[str, Any]) -> tuple[int | None, int | None, str | None]:
     """The annual salary range from `summaryComponents`, if the board shows one."""
     for component in items(compensation.get("summaryComponents")):
@@ -170,4 +190,4 @@ def _annual_salary(compensation: Mapping[str, Any]) -> tuple[int | None, int | N
     return None, None, None
 
 
-__all__ = ["AshbyProvider", "BASE_URL"]
+__all__ = ["AshbyProvider", "BASE_URL", "list_board"]

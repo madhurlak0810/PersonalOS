@@ -18,7 +18,11 @@ One worker runs three loops side by side, all against the same database:
   rows to the broker, and the dispatcher delivers from the broker instead.
 - **Scheduled sweeps** (`apps.worker.scheduler.Scheduler`): fire follow-up
   checkpoints that came due, stall quiet applications, expire unanswered
-  approvals, and poll Gmail for in-scope recruiter mail when it is configured.
+  approvals, poll Gmail for in-scope recruiter mail when it is configured,
+  and queue the job boards that are due a crawl.
+- **Job discovery** (`apps.worker.discovery.CrawlLoop`): crawl the queued
+  boards, a few at a time and paced per host, into the posting catalog that
+  Job Search runs read (`DISCOVERY_ENABLED`).
 
 **This process remembers nothing a restart would lose.** A claimed command is a
 row; a run's progress is its checkpoints; a wait is a `pending_checkpoints` row
@@ -50,6 +54,7 @@ from uuid import UUID
 from langgraph.config import get_config
 
 from apps.worker.checkpoint_monitor import CheckpointConditionEvaluator, PendingCheckpointMonitor
+from apps.worker.discovery import CrawlLoop, Discovery, build_discovery
 from apps.worker.event_relay import OutboxRelay, build_event_relay
 from apps.worker.health_monitor import GatedSweep, HealthGate, IntegrationHealthMonitor
 from apps.worker.heartbeat import Heartbeat
@@ -443,8 +448,12 @@ class Worker:
         gate: HealthGate | None = None,
         after_run: AfterRun | None = None,
         heartbeat: Heartbeat | None = None,
+        discovery: CrawlLoop | None = None,
     ):
         """Wire the queue and runners, and optionally the dispatcher, scheduler and gate.
+
+        `discovery`, when given, crawls the job boards its sweep (one of the
+        scheduler's) queues (`apps.worker.discovery`).
 
         `heartbeat`, when given, runs beside the other loops so a container
         health check can tell the worker is alive (`apps.worker.heartbeat`).
@@ -465,6 +474,7 @@ class Worker:
         self.idle_seconds = idle_seconds
         self.gate = gate
         self.heartbeat = heartbeat
+        self.discovery = discovery
         self.after_run = (
             after_run if after_run is not None else PlanStepResumer(commands, self.runners)
         )
@@ -496,6 +506,8 @@ class Worker:
             loops.append(self.scheduler.run(stop))
         if self.heartbeat is not None:
             loops.append(self.heartbeat.run(stop))
+        if self.discovery is not None:
+            loops.append(self.discovery.run(stop))
         logger.info("worker started with %s loop(s)", len(loops))
         await asyncio.gather(*loops)
         logger.info("worker stopped")
@@ -527,9 +539,11 @@ def build_scheduler(
     *,
     clock: Callable[[], datetime] | None = None,
     gate: HealthGate | None = None,
+    discovery: Discovery | None = None,
 ) -> Scheduler:
     """The sweeps a worker runs: follow-ups, stalled applications, approval expiry,
-    Gmail, integration health, data retention and (when enabled) backups.
+    Gmail, integration health, data retention, (when enabled) backups, and
+    (given `discovery`) the sweep that queues job boards due a crawl.
 
     The follow-up sweep is left out when no job search graph is wired, since a
     checkpoint it fired would have nothing to run on; the checkpoint stays
@@ -562,6 +576,10 @@ def build_scheduler(
         ),
     ]
     sweeps.extend(_data_lifecycle_sweeps(session_factory))
+    if discovery is not None:
+        sweeps.append(
+            ScheduledSweep("job_discovery", settings.discovery_sweep_seconds, discovery.sweep.sweep)
+        )
     inbox = _gmail_inbox(session_factory)
     checks: list[HealthCheck] = list(graphs.health_checks)
     if inbox is not None:
@@ -662,12 +680,18 @@ def build_worker(
     """
     graphs = graphs or WorkerGraphs()
     gate = build_health_gate(session_factory, graphs)
+    discovery = (
+        build_discovery(session_factory, clock=clock) if settings.discovery_enabled else None
+    )
     return Worker(
         commands=build_worker_command_queue(session_factory, lease_ttl_seconds=lease_ttl_seconds),
         runners=graphs.runners,
         dispatcher=build_outbox_dispatcher(session_factory),
         relay=build_event_relay(session_factory),
-        scheduler=build_scheduler(session_factory, graphs, clock=clock, gate=gate),
+        scheduler=build_scheduler(
+            session_factory, graphs, clock=clock, gate=gate, discovery=discovery
+        ),
+        discovery=discovery.loop if discovery is not None else None,
         idle_seconds=settings.worker_idle_seconds if idle_seconds is None else idle_seconds,
         gate=gate,
         heartbeat=(

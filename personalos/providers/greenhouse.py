@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 
+from personalos.domain.discovery import BoardListing
 from personalos.domain.job_boards import CrawlRecorder, CrawlStatus
 from personalos.domain.job_search import RawPosting, SearchProfile
 from personalos.providers.base import ProviderUnavailable, record_crawl
@@ -69,23 +70,16 @@ class GreenhouseProvider:
         failed: list[str] = []
         for token, company in self.boards.items():
             try:
-                body = await self._get(f"{token}/jobs", params={"content": "true"})
+                listing = await list_board(self.http, token, company)
             except ProviderUnavailable:
                 logger.warning("greenhouse board '%s' failed during search", token, exc_info=True)
                 record_crawl(self.recorder, self.name, token, CrawlStatus.FAILED)
                 failed.append(token)
                 continue
-            jobs = items(mapping(body).get("jobs"))
-            if body is None:
-                record_crawl(self.recorder, self.name, token, CrawlStatus.NOT_FOUND)
-            else:
-                record_crawl(
-                    self.recorder, self.name, token, CrawlStatus.OK, posting_count=len(jobs)
-                )
-            for job in jobs:
-                payload = self._to_payload(mapping(job), token, company)
-                if matches(payload, profile):
-                    postings.append(RawPosting(provider=self.name, payload=payload))
+            record_crawl(
+                self.recorder, self.name, token, listing.status, posting_count=listing.posting_count
+            )
+            postings.extend(raw for raw in listing.postings if matches(raw.payload, profile))
         if failed and len(failed) == len(self.boards):
             raise ProviderUnavailable(f"no greenhouse board answered: {', '.join(failed)}")
         return postings
@@ -130,4 +124,26 @@ class GreenhouseProvider:
         }
 
 
-__all__ = ["GreenhouseProvider", "html_to_text", "BASE_URL"]
+async def list_board(http: ProviderHttp, token: str, company: str) -> BoardListing:
+    """Every posting on one board, unfiltered, with its content.
+
+    `NOT_FOUND` when Greenhouse says there is no such board. Raises
+    `ProviderUnavailable` when the board could not be read.
+    """
+    if not _BOARD_TOKEN.match(token):
+        raise ValueError(f"invalid greenhouse board token: {token}")
+    body = await http.get_json(f"{BASE_URL}/{token}/jobs", params={"content": "true"})
+    if body is None:
+        return BoardListing(CrawlStatus.NOT_FOUND)
+    jobs = items(mapping(body).get("jobs"))
+    postings = tuple(
+        RawPosting(
+            provider=GreenhouseProvider.name,
+            payload=GreenhouseProvider._to_payload(mapping(job), token, company),
+        )
+        for job in jobs
+    )
+    return BoardListing(CrawlStatus.OK, postings, posting_count=len(jobs))
+
+
+__all__ = ["GreenhouseProvider", "html_to_text", "list_board", "BASE_URL"]

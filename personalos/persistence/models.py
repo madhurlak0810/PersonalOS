@@ -818,6 +818,10 @@ class JobPostingModel(Base):
     dedupe_key = Column(String(150), nullable=False)
     posted_at = Column(DateTime, nullable=True)
     discovered_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    #: The last time a crawl (or a live search) listed this posting. A Job
+    #: Search run reads the postings seen within its window
+    #: (`personalos.persistence.job_postings.SqlPostingStore`).
+    last_seen_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
@@ -825,6 +829,7 @@ class JobPostingModel(Base):
         UniqueConstraint("dedupe_key", name="uq_job_postings_dedupe_key"),
         Index("ix_job_postings_source", "source"),
         Index("ix_job_postings_company", "company"),
+        Index("ix_job_postings_last_seen_at", "last_seen_at"),
     )
 
     def to_dict(self) -> dict:
@@ -1462,6 +1467,10 @@ class JobBoardModel(Base):
     consecutive_failures = Column(Integer, nullable=False, default=0)
     posting_count = Column(Integer, nullable=True)
     etag = Column(String(255), nullable=True)
+    #: When the crawl now reading this board claimed it; cleared when it
+    #: finishes. A claim older than the crawl lease is abandoned (its worker
+    #: died) and may be taken over (`SqlJobBoardStore.claim_crawl`).
+    crawl_started_at = Column(DateTime, nullable=True)
     #: The actor that added the board, or `seed:env` for one imported from
     #: the environment.
     added_by = Column(String(255), nullable=False)

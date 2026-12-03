@@ -34,6 +34,7 @@ from typing import Any
 
 import httpx
 
+from personalos.domain.discovery import BoardListing
 from personalos.domain.job_boards import CrawlRecorder, CrawlStatus
 from personalos.domain.job_search import RawPosting, SearchProfile
 from personalos.providers.base import ProviderUnavailable, record_crawl
@@ -133,7 +134,14 @@ class WorkdayProvider:
         failed: list[str] = []
         for site, company in self.sites.values():
             try:
-                paths = await self._search_paths(site, _queries(profile))
+                listing = await list_site(
+                    self.http,
+                    site.key,
+                    company,
+                    queries=_queries(profile),
+                    max_pages=self.max_pages,
+                    max_details=self.max_details,
+                )
             except ProviderUnavailable:
                 logger.warning("workday site '%s' failed during search", site.key, exc_info=True)
                 record_crawl(self.recorder, self.name, site.key, CrawlStatus.FAILED)
@@ -142,14 +150,7 @@ class WorkdayProvider:
             # A search is filtered by the profile, so it says nothing of the
             # site's total: only that it answered.
             record_crawl(self.recorder, self.name, site.key, CrawlStatus.OK)
-            for path in paths[: self.max_details]:
-                try:
-                    payload = await self._payload(site, company, path)
-                except ProviderUnavailable:
-                    logger.warning("workday posting '%s%s' failed to load", site.key, path)
-                    continue
-                if payload is not None and matches(payload, profile):
-                    postings.append(RawPosting(provider=self.name, payload=payload))
+            postings.extend(raw for raw in listing.postings if matches(raw.payload, profile))
         if failed and len(failed) == len(self.sites):
             raise ProviderUnavailable(f"no workday site answered: {', '.join(failed)}")
         return postings
@@ -174,38 +175,10 @@ class WorkdayProvider:
 
     async def _search_paths(self, site: WorkdaySite, queries: Sequence[str]) -> list[str]:
         """Every posting path the queries find, first occurrence kept, in order."""
-        paths: list[str] = []
-        for query in queries:
-            for page in range(self.max_pages):
-                offset = page * PAGE_SIZE
-                body = mapping(
-                    await self.http.query_json(
-                        f"{site.api_base}/jobs",
-                        {
-                            "appliedFacets": {},
-                            "limit": PAGE_SIZE,
-                            "offset": offset,
-                            "searchText": query,
-                        },
-                    )
-                )
-                found = items(body.get("jobPostings"))
-                for job in found:
-                    path = text(mapping(job).get("externalPath"))
-                    if path and _valid_path(path):
-                        paths.append(path)
-                total = number(body.get("total"))
-                if len(found) < PAGE_SIZE or (total is not None and offset + PAGE_SIZE >= total):
-                    break
-        return unique(paths)
+        return await _search_paths(self.http, site, queries, self.max_pages)
 
     async def _payload(self, site: WorkdaySite, company: str, path: str) -> dict[str, Any] | None:
-        body = await self.http.get_json(f"{site.api_base}{path}")
-        info = mapping(mapping(body).get("jobPostingInfo"))
-        # `posted: false` is a posting taken down since it was listed.
-        if not info or info.get("posted") is False:
-            return None
-        return self._to_payload(info, site, company, path)
+        return await _payload(self.http, site, company, path)
 
     @staticmethod
     def _to_payload(
@@ -233,6 +206,80 @@ class WorkdayProvider:
         }
 
 
+async def list_site(
+    http: ProviderHttp,
+    key: str,
+    company: str,
+    *,
+    queries: Sequence[str] = (),
+    max_pages: int = DEFAULT_MAX_PAGES,
+    max_details: int = DEFAULT_MAX_DETAILS,
+) -> BoardListing:
+    """The postings one career site's searches find, up to the caps, unfiltered.
+
+    Each query reads at most `max_pages` pages; the site gives at most
+    `max_details` postings in all, since each costs its own request. No
+    queries is one empty search: the site's newest postings. A posting that
+    fails to load is skipped; the search failing raises `ProviderUnavailable`.
+    """
+    if max_pages < 1 or max_details < 1:
+        raise ValueError("max_pages and max_details must be at least 1")
+    site = WorkdaySite(key)
+    texts = unique([query.strip() for query in queries]) or [""]
+    paths = await _search_paths(http, site, texts, max_pages)
+    postings: list[RawPosting] = []
+    for path in paths[:max_details]:
+        try:
+            payload = await _payload(http, site, company, path)
+        except ProviderUnavailable:
+            logger.warning("workday posting '%s%s' failed to load", site.key, path)
+            continue
+        if payload is not None:
+            postings.append(RawPosting(provider=WorkdayProvider.name, payload=payload))
+    return BoardListing(CrawlStatus.OK, tuple(postings))
+
+
+async def _search_paths(
+    http: ProviderHttp, site: WorkdaySite, queries: Sequence[str], max_pages: int
+) -> list[str]:
+    """Every posting path the queries find, first occurrence kept, in order."""
+    paths: list[str] = []
+    for query in queries:
+        for page in range(max_pages):
+            offset = page * PAGE_SIZE
+            body = mapping(
+                await http.query_json(
+                    f"{site.api_base}/jobs",
+                    {
+                        "appliedFacets": {},
+                        "limit": PAGE_SIZE,
+                        "offset": offset,
+                        "searchText": query,
+                    },
+                )
+            )
+            found = items(body.get("jobPostings"))
+            for job in found:
+                path = text(mapping(job).get("externalPath"))
+                if path and _valid_path(path):
+                    paths.append(path)
+            total = number(body.get("total"))
+            if len(found) < PAGE_SIZE or (total is not None and offset + PAGE_SIZE >= total):
+                break
+    return unique(paths)
+
+
+async def _payload(
+    http: ProviderHttp, site: WorkdaySite, company: str, path: str
+) -> dict[str, Any] | None:
+    body = await http.get_json(f"{site.api_base}{path}")
+    info = mapping(mapping(body).get("jobPostingInfo"))
+    # `posted: false` is a posting taken down since it was listed.
+    if not info or info.get("posted") is False:
+        return None
+    return WorkdayProvider._to_payload(info, site, company, path)
+
+
 def _queries(profile: SearchProfile) -> list[str]:
     """The search texts to send: target roles, else keywords, else one empty query."""
     roles = unique([role.strip() for role in profile.target_roles])
@@ -249,4 +296,4 @@ def _valid_path(path: str) -> bool:
     )
 
 
-__all__ = ["WorkdayProvider", "WorkdaySite", "PAGE_SIZE"]
+__all__ = ["WorkdayProvider", "WorkdaySite", "PAGE_SIZE", "list_site"]

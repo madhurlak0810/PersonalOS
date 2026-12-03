@@ -973,7 +973,38 @@ load_search_profile -> search_providers -> normalize_jobs -> deduplicate
 -> persist_application -> emit application.created -> END
 ```
 
-with a recruiter-response branch off the end (`handle_recruiter_response` ->
+`search_providers` reads the postings the worker's background crawl stored
+(`apps/worker/discovery.py`, below) when the graph is given a `posting_source`,
+which is how the worker wires it once a board is registered: a run calls no
+board, so it is fast and repeatable. Without one (the quick start's fake board,
+most graph tests) it searches its `providers` live.
+
+**Background discovery** (`apps/worker/discovery.py`). Every minute a
+`DiscoverySweep` reads the enabled boards from `job_boards` and queues each one
+that is due: its `crawl_interval_seconds` (6 hours by default) after its last
+crawl, stretched by a jitter fixed per cycle, and doubled for each consecutive
+failure up to `DISCOVERY_MAX_BACKOFF_SECONDS`. A `CrawlLoop` drains the queue
+with `DISCOVERY_CONCURRENCY` tasks: pop a due board, take its lock, claim it in
+Postgres (a guarded UPDATE on `job_boards.crawl_started_at`, so a board is
+never read twice at once or before it is due), list its postings through the
+gateway (`job_providers.crawl_board`), normalize them -- requirement
+extraction included -- write them to `job_postings` (stamping
+`last_seen_at`), and record `last_crawled_at`, `last_status`,
+`consecutive_failures` and `posting_count`. Requests are paced per *host*
+(`HostPacer`), since every Greenhouse board shares one API host; each adapter
+keeps its own spacing (0.5 s, 1 s for Workday), `Retry-After`, jittered
+retries and User-Agent, and Workday's caps (5 pages a query, 50 postings) now
+apply per board per crawl. With `DISCOVERY_STATE=redis` (or `auto` and
+`EVENT_TRANSPORT=redis`) the queue (a sorted set by due time), the locks
+(`SET NX PX`) and the per-host token buckets (Lua) live on the broker's Redis
+under `{personalos:discovery}` and are shared by every worker; otherwise they
+are in-process, and the pacing is per worker. None of it is the source of
+truth: the next sweep rebuilds the queue from Postgres, and a crawl that died
+mid-way is replayed once its lease (`DISCOVERY_LEASE_SECONDS`) lapses, onto
+the same catalog rows. Discovery writes postings and board state only; it
+never proposes or runs an action. Tests: `tests/unit/test_discovery.py`.
+
+The graph has a recruiter-response branch off the end (`handle_recruiter_response` ->
 `create_follow_up_checkpoint`), which loops an owed reply back through the same
 approval sequence. Recruiter handling and follow-up checkpoints live here
 rather than in a Communications or Calendar subgraph: for a job-search-only
@@ -1930,6 +1961,12 @@ Settings come from the environment, then `.env` in the working directory.
 | `LEVER_SITES` | `{}` | JSON, Lever site (`jobs.lever.co/<site>`; prefix `eu/` for EU-hosted) to employer name. |
 | `ASHBY_BOARDS` | `{}` | JSON, Ashby board (`jobs.ashbyhq.com/<board>`) to employer name. |
 | `WORKDAY_SITES` | `{}` | JSON, `<tenant>.wd<N>.myworkdayjobs.com/<site>` to employer name. Opt-in per employer: reads the career page's undocumented endpoint, not a published API. Imported disabled; enable each with `cli boards enable ID --acknowledge-terms` after checking its robots.txt and terms. See "Job board coverage" in `docs/ARCHITECTURE_BOUNDARIES.md`. |
+| `DISCOVERY_ENABLED` | `true` | The worker crawls every enabled board on its interval and a Job Search run reads the stored postings instead of calling boards. See "Background discovery" above. |
+| `DISCOVERY_STATE` | `auto` | Where the crawl queue, board locks and per-host pacing live: `redis` (the event broker, under `DISCOVERY_REDIS_PREFIX`, default `{personalos:discovery}`), `memory`, or `auto` (redis when `EVENT_TRANSPORT=redis`). |
+| `DISCOVERY_CONCURRENCY` / `DISCOVERY_SWEEP_SECONDS` / `DISCOVERY_LEASE_SECONDS` | `4` / `60` / `900` | Crawls per worker at once; how often due boards are queued; how long a crawl may hold a board before another worker takes it over. |
+| `DISCOVERY_JITTER_FRACTION` / `DISCOVERY_INITIAL_SPREAD_SECONDS` / `DISCOVERY_MAX_BACKOFF_SECONDS` | `0.1` / `300` / `604800` | Up to how much later than its interval a board is crawled; how soon a new board is; the longest a failing board's doubling backoff grows. |
+| `DISCOVERY_MAX_POSTINGS_PER_BOARD` / `DISCOVERY_POSTING_WINDOW_DAYS` | `2000` / `14` | Most postings one crawl of one board keeps; how recently a posting must have been listed for a run to read it. |
+| `DISCOVERY_HOST_INTERVALS` | `{}` | JSON, host to seconds between requests, to hold a host slower than its adapter's own pace (never faster). |
 | `LLM_GATEWAY_CONFIG` | empty (rules) | A `ModelConfig` JSON file, such as those in `evals/model_benchmarks/configs/`. |
 | `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` | `ollama` / empty (`nomic-embed-text`) | `ollama`, `hashing` or `openai`. After a change, run `reembed`. |
 | `CLOUD_INFERENCE_ALLOWED` | `false` | Must be `true` before a hosted embedder (`openai`) can be selected. |

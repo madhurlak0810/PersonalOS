@@ -12,8 +12,12 @@ Supervisor and the Job Search subgraph on the durable Postgres checkpointer
   events, lifecycle transitions, durable waits and the outbox;
 - the embedder `EMBEDDING_PROVIDER` names, the same one `ingest-resume`
   stores evidence vectors with;
-- the job boards in `GREENHOUSE_BOARDS`, `LEVER_SITES`, `ASHBY_BOARDS` and
-  `WORKDAY_SITES`, through the gateway;
+- the job boards registered in `job_boards` (seeded from `GREENHOUSE_BOARDS`,
+  `LEVER_SITES`, `ASHBY_BOARDS` and `WORKDAY_SITES`), through the gateway --
+  for health checks: with `DISCOVERY_ENABLED` (the default) a run reads the
+  postings the worker's background crawl stored (`posting_source`) and
+  calls no board itself. Overriding `providers` without `posting_source`
+  means "search these providers live", and turns the store read off;
 - Google Calendar, as both the calendar reader and the calendar executor's
   client, once `MCP_GOOGLE_ENABLED` and `CALENDAR_TIME_ZONE` are set;
 - the Gmail inbox, as the reader `email.received` runs fetch their message
@@ -87,6 +91,7 @@ from personalos.bootstrap import (
     build_pending_checkpoint_scheduler,
     build_policy_engine,
     build_posting_catalog,
+    build_posting_store,
     build_recruiter_event_store,
     build_reply_drafter,
     build_search_profile_store,
@@ -164,6 +169,12 @@ def default_job_search_ports(
 
     providers: list[Any] = list(build_job_providers(policy=policy, session_factory=session_factory))
     board_stubs: list[_NotConfigured] = []
+    # A run reads what the background crawl stored -- once there is a board
+    # to crawl. With none, it asks the stand-in instead, so the run says
+    # that no board is configured rather than finding nothing in silence.
+    posting_source = (
+        build_posting_store(session_factory) if settings.discovery_enabled and providers else None
+    )
     if not providers:
         board_stubs.append(NotConfiguredJobBoard())
         providers = list(board_stubs)
@@ -241,6 +252,7 @@ def default_job_search_ports(
         "profile_store": build_search_profile_store(session_factory),
         "providers": providers,
         "posting_catalog": build_posting_catalog(session_factory),
+        "posting_source": posting_source,
         "scorer": matcher,
         "evidence_checker": matcher,
         "packet_builder": build_artifact_packet_builder(
@@ -364,7 +376,13 @@ def build_worker_graphs(
     registry = build_workflow_thread_registry(session_factory)
     checkpointer = build_durable_checkpointer(session_factory, registry)
     ports, stubs = default_job_search_ports(session_factory)
-    for name, port in (overrides or {}).items():
+    overrides = dict(overrides or {})
+    if "providers" in overrides and "posting_source" not in overrides:
+        # Providers handed in are providers to search: the quick start's
+        # fake board, a test's recording one. Reading the crawl's store
+        # instead would never call them.
+        overrides["posting_source"] = None
+    for name, port in overrides.items():
         ports[name] = port
         stubs.pop(name, None)
 

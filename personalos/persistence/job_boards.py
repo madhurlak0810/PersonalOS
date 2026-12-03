@@ -11,15 +11,23 @@ employer name, nothing of anyone's.
 This module stores; it decides nothing about whether a token is real. The
 registry (`personalos.executor.job_boards.JobBoardRegistry`) probes the
 provider before calling `create`.
+
+The background crawl (`apps.worker.discovery`) claims a board here before it
+reads it (`claim_crawl`) and writes the result here after
+(`finish_crawl`). The claim is a guarded UPDATE, so whatever the crawl's
+queue and locks do -- Redis or in-process, one worker or many -- Postgres
+alone decides that a board is read at most once at a time and never before
+it is due.
 """
 
 import logging
 from collections.abc import Callable, Iterable
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from personalos.domain.discovery import CrawlSchedule, next_crawl_at
 from personalos.domain.errors import Conflict, NotFound, ValidationFailed
 from personalos.domain.job_boards import (
     DEFAULT_CRAWL_INTERVAL_SECONDS,
@@ -283,6 +291,110 @@ class SqlJobBoardStore:
             )
         finally:
             session.close()
+
+    # --- The background crawl ------------------------------------------------
+
+    def claim_crawl(
+        self,
+        board_id: int,
+        *,
+        now: datetime,
+        schedule: CrawlSchedule,
+        lease_seconds: float,
+    ) -> JobBoard | None:
+        """Claim an enabled, due board for one crawl, or `None` if it may not be crawled now.
+
+        `None` when the board is gone or disabled, not yet due
+        (`personalos.domain.discovery.next_crawl_at`), or claimed by a crawl
+        younger than `lease_seconds`. The claim is a compare-and-set on the
+        row as it was read, so of two workers claiming at once exactly one
+        wins; a claim older than the lease belongs to a worker that died, and
+        is taken over.
+        """
+        session = self.session_factory()
+        try:
+            row = session.get(JobBoardModel, board_id)
+            if row is None or not row.enabled:
+                return None
+            board = _board(row)
+            if next_crawl_at(board, schedule) > now:
+                return None
+            started = row.crawl_started_at
+            if started is not None and started > now - timedelta(seconds=lease_seconds):
+                return None
+            query = session.query(JobBoardModel).filter(
+                JobBoardModel.id == board_id,
+                JobBoardModel.enabled.is_(True),
+                _same(JobBoardModel.crawl_started_at, started),
+                _same(JobBoardModel.last_crawled_at, row.last_crawled_at),
+            )
+            claimed = query.update({"crawl_started_at": now}, synchronize_session=False)
+            session.commit()
+            return board if claimed == 1 else None
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def finish_crawl(
+        self,
+        board_id: int,
+        status: CrawlStatus,
+        *,
+        now: datetime,
+        posting_count: int | None = None,
+    ) -> None:
+        """Write how a crawl went and release its claim.
+
+        `OK` resets `consecutive_failures` and stores `posting_count` when
+        the provider gave one; anything else counts one more failure, which
+        backs the board off (`effective_interval_seconds`).
+        """
+        session = self.session_factory()
+        try:
+            row = session.get(JobBoardModel, board_id)
+            if row is None:
+                return
+            row.last_crawled_at = now
+            row.last_status = CrawlStatus(status).value
+            if status is CrawlStatus.OK:
+                row.consecutive_failures = 0
+                if posting_count is not None:
+                    row.posting_count = posting_count
+            else:
+                row.consecutive_failures = (row.consecutive_failures or 0) + 1
+            row.crawl_started_at = None
+            row.updated_at = self.clock()
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def release_crawl(self, board_id: int, *, claimed_at: datetime) -> None:
+        """Drop a claim without recording a crawl (a crawl stopped before it finished).
+
+        Only the claim made at `claimed_at` is dropped, so a crawl that lost
+        its claim to another worker cannot release that worker's.
+        """
+        session = self.session_factory()
+        try:
+            session.query(JobBoardModel).filter(
+                JobBoardModel.id == board_id, JobBoardModel.crawl_started_at == claimed_at
+            ).update({"crawl_started_at": None}, synchronize_session=False)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+
+def _same(column, value):
+    """`column` holds `value`, `NULL` included."""
+    return column.is_(None) if value is None else column == value
 
 
 def _by_key(session: Session, provider: BoardProvider, token: str) -> JobBoardModel | None:

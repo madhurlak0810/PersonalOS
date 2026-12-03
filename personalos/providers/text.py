@@ -15,8 +15,8 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
+from personalos.domain.discovery import matches_profile
 from personalos.domain.job_search import SearchProfile
-from personalos.domain.skills import fold_text, mentions, title_matches_role
 
 #: Tags whose end marks a line break when HTML is flattened to text.
 _BLOCK_TAGS = re.compile(r"</?(?:p|div|br|li|ul|ol|h[1-6]|tr)\b[^>]*>", re.IGNORECASE)
@@ -90,32 +90,10 @@ def unique(values: Sequence[str | None]) -> list[str]:
 def matches(payload: Mapping[str, Any], profile: SearchProfile) -> bool:
     """True when a posting names one of the profile's roles or keywords.
 
-    A coarse recall filter standing in for the search endpoint most boards do
-    not have; precision is `hard_filter` and the scorer's job. Still, coarse
-    is not sloppy:
-
-    - Terms match whole words, through the skills vocabulary's aliases
-      (`personalos.domain.skills`): "ml" does not match "html", "go" does not
-      match "good", and "SRE" matches "site reliability".
-    - A target role also matches a title that differs from it only in level
-      or qualifiers: "Backend Engineer" matches "Sr. Backend Engineer II,
-      Payments".
-    - A posting naming any of `excluded_keywords` never matches.
-
-    A profile with no roles or keywords matches everything not excluded.
+    The same filter a run applies when it reads the catalog; see
+    `personalos.domain.discovery.matches_profile` for the rules.
     """
-    title = text(payload.get("title")) or ""
-    description = text(payload.get("description")) or ""
-    haystack = fold_text(f"{title}\n{description}")
-    if any(term.strip() and mentions(haystack, term) for term in profile.excluded_keywords):
-        return False
-    roles = [role for role in profile.target_roles if role.strip()]
-    keywords = [keyword for keyword in profile.keywords if keyword.strip()]
-    if not roles and not keywords:
-        return True
-    if any(title_matches_role(title, role) for role in roles):
-        return True
-    return any(mentions(haystack, term) for term in (*roles, *keywords))
+    return matches_profile(payload, profile)
 
 
 __all__ = [
