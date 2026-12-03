@@ -268,6 +268,13 @@ queue run under workflow leases, not an event stream, and the relay leaves
 them out. The consumer inbox (`consumed_events`) stays too: it commits with
 the effect.
 
+**Background discovery shares the instance.** With `EVENT_TRANSPORT=redis`
+(and `DISCOVERY_STATE=auto`, the default) the job crawl keeps its queue,
+board locks and per-host token buckets on the same broker, under its own
+prefix, `{personalos:discovery}` (`apps/worker/discovery_state.py`). None of
+it is durable state: Postgres decides what is due and who holds a board, so
+flushing those keys costs one re-queue on the next sweep.
+
 **Cutting over.** Events still `pending` in the outbox when you switch to
 Redis are relayed, not lost. Switching back is safe once the broker's backlog
 is zero. An event still in the broker when the worker stops relaying is

@@ -4,13 +4,19 @@
 provider. It holds no HTTP client and no adapter -- only a `ToolGateway` --
 so every search and every `get_job` is a `ToolIntent` the policy engine
 classifies (`READ_EXTERNAL`), records, and can refuse.
+
+`GatewayBoardLister` is the same for the worker's background crawl
+(`apps.worker.discovery`): one `job_providers.crawl_board` intent per board
+per crawl.
 """
 
 from collections.abc import Sequence
 from typing import Any
 
 from personalos.domain.context import ExecutionContext
+from personalos.domain.discovery import BoardListing
 from personalos.domain.health import HealthCheckResult, run_check
+from personalos.domain.job_boards import CrawlStatus, JobBoard
 from personalos.domain.job_search import RawPosting, SearchProfile
 from personalos.executor.retry import dispatch_with_retry
 from personalos.policy import IntentOrigin, ToolIntent
@@ -22,6 +28,7 @@ JOB_PROVIDERS_SERVER = "job_providers"
 SEARCH_TOOL = "search"
 GET_JOB_TOOL = "get_job"
 HEALTH_CHECK_TOOL = "health_check"
+CRAWL_BOARD_TOOL = "crawl_board"
 
 
 class GatewayJobProvider:
@@ -97,4 +104,42 @@ class GatewayJobProvider:
         return [RawPosting.model_validate(raw) for raw in result.unwrap().get("postings", [])]
 
 
-__all__ = ["GatewayJobProvider"]
+class GatewayBoardLister:
+    """A `BoardLister` whose every read is a policy-checked `crawl_board` intent.
+
+    Dispatched once, not retried: the HTTP layer underneath already retries
+    with backoff, and a crawl that still fails is a failed crawl -- the board
+    backs off and the next sweep tries again, which is the retry that matters.
+    """
+
+    def __init__(self, gateway: ToolGateway, *, context: ExecutionContext | None = None):
+        """Take the gateway the crawl's reads go through."""
+        if gateway is None:
+            raise ValueError("GatewayBoardLister requires a ToolGateway")
+        self.gateway = gateway
+        self.context = context
+
+    async def list_board(self, board: JobBoard, *, queries: Sequence[str] = ()) -> BoardListing:
+        """Read `board` whole. Raises the mapped tool failure when it could not be read."""
+        intent = ToolIntent(
+            server=JOB_PROVIDERS_SERVER,
+            tool=CRAWL_BOARD_TOOL,
+            arguments={
+                "provider": board.provider.value,
+                "board": board.model_dump(mode="json"),
+                "queries": list(queries),
+            },
+            origin=IntentOrigin.SYSTEM,
+            mutating=False,
+            requested_by=f"executor:job_discovery#{CRAWL_BOARD_TOOL}",
+            **({"context": self.context} if self.context else {}),
+        )
+        result = (await self.gateway.dispatch(intent)).unwrap()
+        return BoardListing(
+            status=CrawlStatus(result.get("status", CrawlStatus.OK.value)),
+            postings=tuple(RawPosting.model_validate(raw) for raw in result.get("postings", [])),
+            posting_count=result.get("posting_count"),
+        )
+
+
+__all__ = ["GatewayBoardLister", "GatewayJobProvider"]

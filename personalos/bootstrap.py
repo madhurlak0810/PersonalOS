@@ -24,6 +24,7 @@ from personalos.domain.credentials import (
     CredentialRef,
     SecretValue,
 )
+from personalos.domain.discovery import BoardLister, HostPacer
 from personalos.domain.errors import PortNotConfigured
 from personalos.domain.event_transport import BacklogSource, EventConsumer, TransportBacklog
 from personalos.domain.events import EventEnvelope
@@ -70,7 +71,7 @@ from personalos.executor.gmail_threads import GmailThreadReader
 from personalos.executor.google_calendar import CalendarChangeScanner, GoogleCalendar
 from personalos.executor.google_connect import GoogleConnectionReader, GoogleConnector
 from personalos.executor.job_boards import JobBoardRegistry
-from personalos.executor.job_discovery import GatewayJobProvider
+from personalos.executor.job_discovery import GatewayBoardLister, GatewayJobProvider
 from personalos.executor.tool_executor import (
     KindRoutingReconciler,
     ProviderReconciler,
@@ -129,7 +130,7 @@ from personalos.persistence.file_access_audit import record_file_path_denial
 from personalos.persistence.idempotency import OperationStore, SqlOperationStore
 from personalos.persistence.integration_health import IntegrationHealthStore
 from personalos.persistence.job_boards import SqlJobBoardStore
-from personalos.persistence.job_postings import SqlPostingCatalog
+from personalos.persistence.job_postings import SqlPostingCatalog, SqlPostingStore
 from personalos.persistence.leases import DEFAULT_LEASE_TTL_SECONDS, WorkflowLeaseStore
 from personalos.persistence.mailbox_cursors import SqlMailboxCursorStore
 from personalos.persistence.operational_state import OperationalStateReader
@@ -352,21 +353,24 @@ def build_tool_gateway(
     manager: MCPServerManager | None = None,
     policy: PolicyEngine | None = None,
     job_providers: Iterable[JobProvider] = (),
+    board_lister: BoardLister | None = None,
 ) -> ToolGateway:
     """Build the gateway every executor is handed.
 
     Defaults to the default-deny policy engine, so a caller that forgets to
     pass one gets the restrictive engine rather than an open door. Job
     providers, when given, are reachable as `job_providers.*` behind the same
-    engine as every MCP tool.
+    engine as every MCP tool; a `board_lister` makes
+    `job_providers.crawl_board` reachable the same way.
     """
     invoker: ToolInvoker = MCPToolInvoker(
         manager or get_mcp_manager(), authorizers={GOOGLE_PROVIDER: google_authorizer()}
     )
     providers = list(job_providers)
-    if providers:
+    if providers or board_lister is not None:
         invoker = RoutingToolInvoker(
-            {JOB_PROVIDERS_SERVER: JobProviderInvoker(providers)}, default=invoker
+            {JOB_PROVIDERS_SERVER: JobProviderInvoker(providers, lister=board_lister)},
+            default=invoker,
         )
     return PolicyEnforcingToolGateway(policy=policy or default_policy_engine(), invoker=invoker)
 
@@ -465,6 +469,45 @@ def build_job_providers(
 def build_posting_catalog(session_factory=SessionLocal) -> SqlPostingCatalog:
     """Bind `JobSearchGraph`'s `PostingCatalog` port to the `job_postings` table."""
     return SqlPostingCatalog(session_factory)
+
+
+def build_posting_store(session_factory=SessionLocal) -> SqlPostingStore:
+    """Bind `JobSearchGraph`'s `PostingSource` port: what the background crawl stored.
+
+    A run wired with it reads postings listed within
+    `DISCOVERY_POSTING_WINDOW_DAYS` instead of calling the boards.
+    """
+    return SqlPostingStore(session_factory, window_days=settings.discovery_posting_window_days)
+
+
+def build_board_lister(
+    pacer: HostPacer | None = None,
+    *,
+    policy: PolicyEngine | None = None,
+    lister: BoardLister | None = None,
+) -> GatewayBoardLister:
+    """What the worker's crawl reads boards through: `job_providers.crawl_board`, via the gateway.
+
+    `pacer` spaces requests per host across every crawl (and, on Redis,
+    every worker). `lister` replaces the adapters behind the gateway; a test
+    passes one over a mock transport.
+    """
+    from personalos.providers.crawl import ProviderBoardLister
+
+    adapters = lister if lister is not None else ProviderBoardLister(pacer)
+    return GatewayBoardLister(build_tool_gateway(policy=policy, board_lister=adapters))
+
+
+def build_discovery_redis_client() -> Any:
+    """A client for the discovery state's Redis: the event broker's instance and password."""
+    import redis
+
+    return redis.Redis.from_url(
+        settings.event_broker_connection_url(),
+        socket_timeout=5,
+        socket_connect_timeout=2,
+        health_check_interval=30,
+    )
 
 
 def build_search_profile_store(session_factory=SessionLocal) -> SqlSearchProfileStore:
@@ -2211,6 +2254,9 @@ __all__ = [
     "seed_board_names",
     "build_job_providers",
     "build_posting_catalog",
+    "build_posting_store",
+    "build_board_lister",
+    "build_discovery_redis_client",
     "build_search_profile_store",
     "build_event_emitter",
     "build_job_matcher",

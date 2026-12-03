@@ -116,6 +116,36 @@ class SqlSearchProfileStore:
         finally:
             session.close()
 
+    def discovery_queries(self, limit: int = 20) -> list[str]:
+        """The search texts a board that needs one (Workday) is crawled with.
+
+        Every candidate's target roles -- or, for a candidate with none, their
+        keywords -- from each one's latest profile, first occurrence kept,
+        at most `limit`. Empty when nobody has a profile: the crawl then runs
+        one empty search, the site's newest postings.
+        """
+        session = self.session_factory()
+        try:
+            rows = (
+                session.query(CandidateProfileModel)
+                .order_by(
+                    CandidateProfileModel.user_id, CandidateProfileModel.profile_version.desc()
+                )
+                .all()
+            )
+            latest: dict[UUID, CandidateProfileModel] = {}
+            for row in rows:
+                latest.setdefault(row.user_id, row)
+            queries: dict[str, None] = {}
+            for row in latest.values():
+                profile = search_profile_from_row(row)
+                for term in profile.target_roles or profile.keywords:
+                    if term.strip():
+                        queries.setdefault(term.strip(), None)
+            return list(queries)[:limit]
+        finally:
+            session.close()
+
     # --- Editing ------------------------------------------------------------
 
     def ensure_user(self, user_id: UUID, display_name: str | None = None) -> None:

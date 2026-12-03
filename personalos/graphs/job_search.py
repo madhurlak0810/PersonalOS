@@ -354,6 +354,21 @@ class PostingNormalizer(Protocol):
         ...
 
 
+class PostingSource(Protocol):
+    """The postings the background crawl has already stored, read instead of the boards.
+
+    `apps.worker.discovery` crawls every registered board on a schedule and
+    writes what it finds to the catalog; a run wired with this port reads
+    from there, so it makes no live board call and is fast and repeatable.
+    Returns postings recently listed that pass the profile's recall filter,
+    newest-seen first, as the payloads the boards returned.
+    """
+
+    async def recent(self, profile: SearchProfile, *, limit: int) -> Sequence[RawPosting]:
+        """Up to `limit` stored postings that fit `profile`."""
+        ...
+
+
 class PostingCatalog(Protocol):
     """The durable record of every posting discovered, one row per opening.
 
@@ -1024,6 +1039,7 @@ class JobSearchGraph:
         event_emitter: EventEmitter,
         normalizer: PostingNormalizer | None = None,
         posting_catalog: PostingCatalog | None = None,
+        posting_source: PostingSource | None = None,
         recruiter_inbox: RecruiterInbox | None = None,
         recruiter_classifier: RecruiterMessageClassifier | None = None,
         checkpoint_scheduler: PendingCheckpointScheduler | None = None,
@@ -1057,8 +1073,10 @@ class JobSearchGraph:
         missing = sorted(name for name, port in required.items() if port is None)
         if missing:
             raise ValueError(f"JobSearchGraph requires: {', '.join(missing)}")
-        if not providers:
-            raise ValueError("JobSearchGraph requires at least one JobBoardProvider")
+        if not providers and posting_source is None:
+            raise ValueError(
+                "JobSearchGraph requires at least one JobBoardProvider, or a posting_source"
+            )
         if (recruiter_inbox is None) != (recruiter_classifier is None):
             raise ValueError(
                 "recruiter_inbox and recruiter_classifier must be provided together; "
@@ -1075,6 +1093,9 @@ class JobSearchGraph:
 
         self.profile_store = profile_store
         self.providers = tuple(providers)
+        # When wired, discovery reads the catalog the worker's crawl fills
+        # and `providers` are never called by a run.
+        self.posting_source = posting_source
         self.normalizer = normalizer or DictPostingNormalizer()
         # Optional: without it a run still deduplicates within itself, it just
         # leaves no `job_postings` rows behind for the next run to collapse onto.
@@ -1389,13 +1410,25 @@ class JobSearchGraph:
         return {"search_profile": profile.model_dump(mode="json")}
 
     async def search_providers(self, state: JobSearchState) -> dict[str, Any]:
-        """Fan out to every provider, recording failures instead of raising.
+        """Gather the run's candidate postings: from the stored catalog, or the boards live.
 
-        One dead job board must not fail the run. A provider that raises is
-        recorded in `provider_failures` and the run continues, so the caller
-        can tell a thin result set from a genuinely empty one.
+        With a `posting_source` -- how the worker runs -- the postings are
+        the ones the background crawl stored recently that pass the
+        profile's recall filter, and no board is called. The crawl already
+        recorded how each board answered, so there are no provider failures
+        to report here.
+
+        Without one, every provider is asked live, and failures are recorded
+        instead of raised: one dead job board must not fail the run. A
+        provider that raises is recorded in `provider_failures` and the run
+        continues, so the caller can tell a thin result set from a genuinely
+        empty one.
         """
         profile = _require_profile(state)
+        if self.posting_source is not None:
+            stored = await self.posting_source.recent(profile, limit=MAX_POSTINGS_PER_RUN)
+            return {"raw_postings": _dump(stored[:MAX_POSTINGS_PER_RUN]), "provider_failures": []}
+
         raw: list[RawPosting] = []
         failures: list[ProviderFailure] = []
 
@@ -3179,6 +3212,7 @@ __all__ = [
     "SearchProfileStore",
     "JobBoardProvider",
     "PostingNormalizer",
+    "PostingSource",
     "CandidateScorer",
     "EvidenceChecker",
     "ApplicationPacketBuilder",

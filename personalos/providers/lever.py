@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from personalos.domain.discovery import BoardListing
 from personalos.domain.job_boards import CrawlRecorder, CrawlStatus
 from personalos.domain.job_search import RawPosting, SearchProfile
 from personalos.providers.base import ProviderUnavailable, record_crawl
@@ -87,23 +88,16 @@ class LeverProvider:
         failed: list[str] = []
         for site, company in self.sites.items():
             try:
-                body = await self.http.get_json(site_url(site), params={"mode": "json"})
+                listing = await list_board(self.http, site, company)
             except ProviderUnavailable:
                 logger.warning("lever site '%s' failed during search", site, exc_info=True)
                 record_crawl(self.recorder, self.name, site, CrawlStatus.FAILED)
                 failed.append(site)
                 continue
-            jobs = items(body)
-            if body is None:
-                record_crawl(self.recorder, self.name, site, CrawlStatus.NOT_FOUND)
-            else:
-                record_crawl(
-                    self.recorder, self.name, site, CrawlStatus.OK, posting_count=len(jobs)
-                )
-            for job in jobs:
-                payload = self._to_payload(mapping(job), site, company)
-                if matches(payload, profile):
-                    postings.append(RawPosting(provider=self.name, payload=payload))
+            record_crawl(
+                self.recorder, self.name, site, listing.status, posting_count=listing.posting_count
+            )
+            postings.extend(raw for raw in listing.postings if matches(raw.payload, profile))
         if failed and len(failed) == len(self.sites):
             raise ProviderUnavailable(f"no lever site answered: {', '.join(failed)}")
         return postings
@@ -154,6 +148,28 @@ class LeverProvider:
             ),
             "site": site,
         }
+
+
+async def list_board(http: ProviderHttp, site: str, company: str) -> BoardListing:
+    """Every posting on one Lever site, unfiltered.
+
+    `NOT_FOUND` when Lever says there is no such site. Raises
+    `ProviderUnavailable` when the site could not be read.
+    """
+    if not _SITE.match(site.removeprefix(EU_PREFIX)):
+        raise ValueError(f"invalid lever site name: {site}")
+    body = await http.get_json(site_url(site), params={"mode": "json"})
+    if body is None:
+        return BoardListing(CrawlStatus.NOT_FOUND)
+    jobs = items(body)
+    postings = tuple(
+        RawPosting(
+            provider=LeverProvider.name,
+            payload=LeverProvider._to_payload(mapping(job), site, company),
+        )
+        for job in jobs
+    )
+    return BoardListing(CrawlStatus.OK, postings, posting_count=len(jobs))
 
 
 def site_url(site: str) -> str:
@@ -207,6 +223,7 @@ def _description(job: Mapping[str, Any]) -> str:
 __all__ = [
     "LeverProvider",
     "BASE_URL",
+    "list_board",
     "EU_BASE_URL",
     "site_url",
 ]
