@@ -233,6 +233,41 @@ FORBIDDEN_IMPORTS: tuple[ForbiddenImport, ...] = (
 )
 
 
+#: Libraries no module anywhere may import, whatever its layer: clients for job
+#: sources with no public API (reading them means scraping, which their terms
+#: forbid) and scraping / browser-automation libraries, which exist to read
+#: pages rather than documented APIs. Job boards are read only through their
+#: public read APIs (`personalos.providers`), and board discovery is a few
+#: reads against those same APIs (`personalos.providers.board_probe`); see
+#: "Job board coverage" in docs/ARCHITECTURE_BOUNDARIES.md.
+COMPLIANCE_BANNED_IMPORTS: tuple[str, ...] = (
+    # Job sources with no public search API
+    "linkedin_api",
+    "linkedin",
+    "indeed",
+    "jobspy",
+    "python_jobspy",
+    # Scraping and browser automation
+    "bs4",
+    "scrapy",
+    "selenium",
+    "seleniumwire",
+    "undetected_chromedriver",
+    "playwright",
+    "pyppeteer",
+    "mechanicalsoup",
+    "requests_html",
+    "cloudscraper",
+    "splinter",
+    "helium",
+    "newspaper",
+    "trafilatura",
+    "googlesearch",
+    "serpapi",
+    "duckduckgo_search",
+)
+
+
 #: The outbox's tables and the repository over them. Producers publish through
 #: `EventPublisher` (or `stage_event`), workers consume through `EventConsumer`,
 #: and both read and write `EventEnvelope`s; only the modules that *implement*
@@ -317,6 +352,8 @@ class Scan:
     """Result of scanning the checked packages."""
 
     edges: list[ImportEdge] = field(default_factory=list)
+    #: Imports of anything outside the checked packages (stdlib, third party).
+    external: list[ImportEdge] = field(default_factory=list)
     modules: set[str] = field(default_factory=set)
     files: list[Path] = field(default_factory=list)
     #: References to `OUTBOX_INTERNALS`, however they are spelled: imported by
@@ -380,16 +417,17 @@ def scan_imports(packages: Iterable[str] = CHECKED_PACKAGES) -> Scan:
                     targets = [node.module]
 
             for target in targets:
-                if not target.startswith(internal_roots):
-                    continue  # third-party or stdlib: not our concern
-                scan.edges.append(
-                    ImportEdge(
-                        source_module=source_module,
-                        target_module=target,
-                        path=path,
-                        lineno=node.lineno,
-                    )
+                edge = ImportEdge(
+                    source_module=source_module,
+                    target_module=target,
+                    path=path,
+                    lineno=node.lineno,
                 )
+                if target.startswith(internal_roots):
+                    scan.edges.append(edge)
+                else:
+                    # Third-party or stdlib: only the compliance ban applies.
+                    scan.external.append(edge)
     return scan
 
 
@@ -408,6 +446,29 @@ def outbox_references(tree: ast.AST, source_module: str, path: Path) -> list[Sym
             if name in OUTBOX_INTERNALS
         )
     return references
+
+
+def banned_import(module: str) -> str | None:
+    """The `COMPLIANCE_BANNED_IMPORTS` entry `module` falls under, if any."""
+    for banned in COMPLIANCE_BANNED_IMPORTS:
+        if module == banned or module.startswith(banned + "."):
+            return banned
+    return None
+
+
+def compliance_violations(scan: Scan) -> list[str]:
+    """Every import of a `COMPLIANCE_BANNED_IMPORTS` library, from any layer."""
+    problems: list[str] = []
+    for edge in scan.external:
+        banned = banned_import(edge.target_module)
+        if banned is not None:
+            problems.append(
+                f"{edge}: '{banned}' may not be imported anywhere. Job boards are read only "
+                f"through their public read APIs; scraping libraries and clients for sources "
+                f"without one (LinkedIn, Indeed) are out of scope. See 'Job board coverage' "
+                f"in docs/ARCHITECTURE_BOUNDARIES.md"
+            )
+    return problems
 
 
 def violations(scan: Scan | None = None) -> list[str]:
@@ -450,6 +511,8 @@ def violations(scan: Scan | None = None) -> list[str]:
                     f"{edge}: '{ban.layer}' may not import '{ban.module_prefix}'. {ban.reason}"
                 )
 
+    problems.extend(compliance_violations(scan))
+
     for reference in scan.symbols:
         if reference.source_module not in OUTBOX_OWNERS:
             problems.append(
@@ -470,6 +533,8 @@ __all__ = [
     "LAYERS_BY_NAME",
     "ForbiddenImport",
     "FORBIDDEN_IMPORTS",
+    "COMPLIANCE_BANNED_IMPORTS",
+    "banned_import",
     "APPROVAL_MINTING_MODULES",
     "OUTBOX_INTERNALS",
     "OUTBOX_OWNERS",

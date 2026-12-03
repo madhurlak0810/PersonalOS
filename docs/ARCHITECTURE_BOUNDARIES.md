@@ -431,12 +431,34 @@ can be read without scraping a page or breaking its terms:
   reads is the unauthenticated JSON endpoint each public career page is
   rendered from -- the same data, at a human pace, read-only. It is
   undocumented and may change or be blocked without notice, so it is never on
-  by default: nothing is read until `WORKDAY_SITES` names an employer, and the
-  person adding one should check that site's `robots.txt` and terms first.
+  by default: nothing is read until a person registers a site *and*
+  acknowledges they checked its `robots.txt` and terms. The acknowledgement
+  (who, when) is stored on the `job_boards` row, and a check constraint
+  refuses an enabled Workday row without one; a site seeded from
+  `WORKDAY_SITES` is imported disabled.
   Because search results carry no description, each candidate costs a detail
   request; the adapter caps pages per query and details per site.
 - Other closed boards (iCIMS, Taleo, SuccessFactors, ...) stay out unless a
   compliant read path exists.
+- *No scraping anywhere.* LinkedIn and Indeed clients and scraping or
+  browser-automation libraries (`bs4`, `scrapy`, `selenium`, `playwright`,
+  ...) are banned from every module, not only the reasoning layers:
+  `COMPLIANCE_BANNED_IMPORTS` in `tests/architecture/boundaries.py`, checked
+  by `scripts/check_boundaries.py`.
+
+**The board registry.** Which boards are read is the `job_boards` table, one
+row per `(provider, token)` with its crawl state (`last_crawled_at`,
+`last_status`, `consecutive_failures`, `posting_count`). The four board
+settings are only a seed, imported once. `executor.job_boards.JobBoardRegistry`
+is what `cli boards` and `/v1/boards` call: it stores a board only after one
+read of the provider's public API (`providers.board_probe.PublicBoardProbe`,
+through `ProviderHttp`, single attempt) confirms the token, and refuses an
+invalid token or an unreachable provider without storing anything. Company
+resolution tries a few candidate slugs against the same four read endpoints
+-- a bounded handful of reads -- and only proposes; it never fetches a
+career page or asks a search engine. Like connecting a Google account, this
+is configuration a person performs, so the probe is not a workflow tool
+intent; the adapters' own reads still go through the gateway.
 
 Contract: `tests/contracts/test_job_providers.py` runs every real adapter
 through the same suite against the recorded responses in

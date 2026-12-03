@@ -162,7 +162,7 @@ def default_job_search_ports(
     recruiter_events = build_recruiter_event_store(session_factory)
     extractor = models.recruiter_event_extractor()
 
-    providers: list[Any] = list(build_job_providers(policy=policy))
+    providers: list[Any] = list(build_job_providers(policy=policy, session_factory=session_factory))
     board_stubs: list[_NotConfigured] = []
     if not providers:
         board_stubs.append(NotConfiguredJobBoard())

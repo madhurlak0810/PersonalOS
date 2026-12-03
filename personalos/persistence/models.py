@@ -1432,6 +1432,61 @@ class MailboxCursorModel(Base):
         }
 
 
+class JobBoardModel(Base):
+    """ORM model for one registered job board (`personalos.domain.job_boards`).
+
+    Install-wide: one row per `(provider, token)`. The environment's board
+    settings are only a seed imported into this table; adding, enabling,
+    disabling and removing boards changes rows here. The crawl columns are
+    written by the adapters as they read each board
+    (`personalos.persistence.job_boards.SqlJobBoardStore.record`).
+
+    A Workday row cannot be enabled without a terms acknowledgement: the
+    career-site endpoint is opt-in per employer, and the check constraint
+    holds that rule even against a write that skips the registry.
+    """
+
+    __tablename__ = "job_boards"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    provider = Column(String(32), nullable=False)
+    #: Board token, Lever site (`eu/<site>` in the EU), Ashby board, or a
+    #: Workday `<tenant>.wd<N>.myworkdayjobs.com/<site>`.
+    token = Column(String(255), nullable=False)
+    company = Column(String(255), nullable=False)
+    enabled = Column(Boolean, nullable=False, default=True)
+    crawl_interval_seconds = Column(Integer, nullable=False)
+    last_crawled_at = Column(DateTime, nullable=True)
+    #: `ok`, `failed` or `not_found` (`personalos.domain.job_boards.CrawlStatus`).
+    last_status = Column(String(16), nullable=True)
+    consecutive_failures = Column(Integer, nullable=False, default=0)
+    posting_count = Column(Integer, nullable=True)
+    etag = Column(String(255), nullable=True)
+    #: The actor that added the board, or `seed:env` for one imported from
+    #: the environment.
+    added_by = Column(String(255), nullable=False)
+    #: Who confirmed they checked the site's robots.txt and terms, and when.
+    terms_acknowledged_by = Column(String(255), nullable=True)
+    terms_acknowledged_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("provider", "token", name="uq_job_boards_provider_token"),
+        CheckConstraint(
+            "provider IN ('greenhouse', 'lever', 'ashby', 'workday')",
+            name="ck_job_boards_provider",
+        ),
+        CheckConstraint(
+            "provider <> 'workday' OR NOT enabled OR terms_acknowledged_at IS NOT NULL",
+            name="ck_job_boards_workday_acknowledged",
+        ),
+        CheckConstraint("consecutive_failures >= 0", name="ck_job_boards_failures"),
+        CheckConstraint("crawl_interval_seconds > 0", name="ck_job_boards_crawl_interval"),
+        Index("ix_job_boards_enabled", "enabled"),
+    )
+
+
 # --- Transactional outbox, event log, and projections ------------------------
 #
 # `outbox_events` backs the transactional-outbox pattern: a row is written in

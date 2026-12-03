@@ -17,8 +17,9 @@ from typing import Any
 
 import httpx
 
+from personalos.domain.job_boards import CrawlRecorder, CrawlStatus
 from personalos.domain.job_search import RawPosting, SearchProfile
-from personalos.providers.base import ProviderUnavailable
+from personalos.providers.base import ProviderUnavailable, record_crawl
 from personalos.providers.http import DEFAULT_TIMEOUT_SECONDS, ProviderHttp
 from personalos.providers.text import (
     epoch_ms_to_iso,
@@ -61,8 +62,12 @@ class LeverProvider:
         client: httpx.AsyncClient | None = None,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         http: ProviderHttp | None = None,
+        recorder: CrawlRecorder | None = None,
     ):
-        """Take the sites to watch, and optionally a client or HTTP layer to reuse."""
+        """Take the sites to watch, and optionally a client or HTTP layer to reuse.
+
+        `recorder` is told how each site answered during a search.
+        """
         if not sites:
             raise ValueError("LeverProvider requires at least one site")
         bad = [site for site in sites if not _SITE.match(site.removeprefix(EU_PREFIX))]
@@ -70,6 +75,7 @@ class LeverProvider:
             raise ValueError(f"invalid lever site name(s): {', '.join(bad)}")
         self.sites = dict(sites)
         self.http = http or ProviderHttp(self.name, client=client, timeout=timeout)
+        self.recorder = recorder
 
     async def search(self, profile: SearchProfile) -> Sequence[RawPosting]:
         """Return postings on the configured sites that match the profile.
@@ -81,12 +87,20 @@ class LeverProvider:
         failed: list[str] = []
         for site, company in self.sites.items():
             try:
-                body = await self.http.get_json(_url(site), params={"mode": "json"})
+                body = await self.http.get_json(site_url(site), params={"mode": "json"})
             except ProviderUnavailable:
                 logger.warning("lever site '%s' failed during search", site, exc_info=True)
+                record_crawl(self.recorder, self.name, site, CrawlStatus.FAILED)
                 failed.append(site)
                 continue
-            for job in items(body):
+            jobs = items(body)
+            if body is None:
+                record_crawl(self.recorder, self.name, site, CrawlStatus.NOT_FOUND)
+            else:
+                record_crawl(
+                    self.recorder, self.name, site, CrawlStatus.OK, posting_count=len(jobs)
+                )
+            for job in jobs:
                 payload = self._to_payload(mapping(job), site, company)
                 if matches(payload, profile):
                     postings.append(RawPosting(provider=self.name, payload=payload))
@@ -99,7 +113,7 @@ class LeverProvider:
         site, _, posting_id = source_job_id.rpartition(":")
         if site not in self.sites or not _POSTING_ID.match(posting_id):
             return None
-        job = await self.http.get_json(f"{_url(site)}/{posting_id}", params={"mode": "json"})
+        job = await self.http.get_json(f"{site_url(site)}/{posting_id}", params={"mode": "json"})
         if not isinstance(job, Mapping):
             return None
         return RawPosting(provider=self.name, payload=self._to_payload(job, site, self.sites[site]))
@@ -107,7 +121,7 @@ class LeverProvider:
     async def health_check(self) -> None:
         """Read one posting from the first site. Raises if it does not answer."""
         site = next(iter(self.sites))
-        await self.http.get_json(_url(site), params={"mode": "json", "limit": "1"})
+        await self.http.get_json(site_url(site), params={"mode": "json", "limit": "1"})
 
     @staticmethod
     def _to_payload(job: Mapping[str, Any], site: str, company: str) -> dict[str, Any]:
@@ -142,7 +156,8 @@ class LeverProvider:
         }
 
 
-def _url(site: str) -> str:
+def site_url(site: str) -> str:
+    """The Postings API URL for a site name (`eu/<site>` is read from the EU region)."""
     if site.startswith(EU_PREFIX):
         return f"{EU_BASE_URL}/{site.removeprefix(EU_PREFIX)}"
     return f"{BASE_URL}/{site}"
@@ -189,4 +204,9 @@ def _description(job: Mapping[str, Any]) -> str:
     return flattened or (text(job.get("descriptionPlain")) or "").strip()
 
 
-__all__ = ["LeverProvider", "BASE_URL", "EU_BASE_URL"]
+__all__ = [
+    "LeverProvider",
+    "BASE_URL",
+    "EU_BASE_URL",
+    "site_url",
+]

@@ -27,6 +27,13 @@ from personalos.domain.credentials import (
 from personalos.domain.errors import PortNotConfigured
 from personalos.domain.event_transport import BacklogSource, EventConsumer, TransportBacklog
 from personalos.domain.events import EventEnvelope
+from personalos.domain.job_boards import (
+    SEED_SETTINGS,
+    BoardProbe,
+    BoardProvider,
+    SeedReport,
+    env_board_seeds,
+)
 from personalos.domain.job_search import ActionKind
 from personalos.domain.mailbox import MailboxScope
 from personalos.domain.models import ToolAuthorization
@@ -62,6 +69,7 @@ from personalos.executor.gmail_outbound import GmailOutbound, GmailSendExecutor,
 from personalos.executor.gmail_threads import GmailThreadReader
 from personalos.executor.google_calendar import CalendarChangeScanner, GoogleCalendar
 from personalos.executor.google_connect import GoogleConnectionReader, GoogleConnector
+from personalos.executor.job_boards import JobBoardRegistry
 from personalos.executor.job_discovery import GatewayJobProvider
 from personalos.executor.tool_executor import (
     KindRoutingReconciler,
@@ -120,6 +128,7 @@ from personalos.persistence.execution_ledger import ExecutionLedger
 from personalos.persistence.file_access_audit import record_file_path_denial
 from personalos.persistence.idempotency import OperationStore, SqlOperationStore
 from personalos.persistence.integration_health import IntegrationHealthStore
+from personalos.persistence.job_boards import SqlJobBoardStore
 from personalos.persistence.job_postings import SqlPostingCatalog
 from personalos.persistence.leases import DEFAULT_LEASE_TTL_SECONDS, WorkflowLeaseStore
 from personalos.persistence.mailbox_cursors import SqlMailboxCursorStore
@@ -362,31 +371,93 @@ def build_tool_gateway(
     return PolicyEnforcingToolGateway(policy=policy or default_policy_engine(), invoker=invoker)
 
 
-def configured_job_providers() -> list[JobProvider]:
-    """The real provider adapters this deployment has configured."""
-    providers: list[JobProvider] = []
-    if settings.greenhouse_boards:
-        providers.append(GreenhouseProvider(settings.greenhouse_boards))
-    if settings.lever_sites:
-        providers.append(LeverProvider(settings.lever_sites))
-    if settings.ashby_boards:
-        providers.append(AshbyProvider(settings.ashby_boards))
-    if settings.workday_sites:
-        providers.append(WorkdayProvider(settings.workday_sites))
-    return providers
+def build_job_board_store(session_factory=SessionLocal) -> SqlJobBoardStore:
+    """The `job_boards` table: the registry of watched boards."""
+    return SqlJobBoardStore(session_factory)
+
+
+def build_job_board_registry(
+    session_factory=SessionLocal, probe: BoardProbe | None = None
+) -> JobBoardRegistry:
+    """What `cli boards` and `/v1/boards` add, list, enable, disable and remove boards through.
+
+    `probe` defaults to the providers' public read APIs; a test passes a fake.
+    """
+    if probe is None:
+        from personalos.providers.board_probe import PublicBoardProbe
+
+        probe = PublicBoardProbe()
+    return JobBoardRegistry(build_job_board_store(session_factory), probe)
+
+
+def seed_job_boards(session_factory=SessionLocal) -> SeedReport:
+    """Import the boards named in GREENHOUSE_BOARDS, LEVER_SITES, ASHBY_BOARDS and
+    WORKDAY_SITES into `job_boards`, once. Idempotent: a board already in the
+    table is left as it is, so this runs every time the providers are built."""
+    seeds, skipped = env_board_seeds(
+        settings.greenhouse_boards,
+        settings.lever_sites,
+        settings.ashby_boards,
+        settings.workday_sites,
+    )
+    for entry, reason in skipped:
+        logger.warning("not importing %s: %s", entry, reason)
+    report = build_job_board_store(session_factory).seed(seeds)
+    return SeedReport(created=report.created, existing=report.existing, skipped=tuple(skipped))
+
+
+def seed_board_names() -> dict[tuple[BoardProvider, str], str]:
+    """Each board the environment names, by `(provider, token)`, to the setting naming it."""
+    seeds, _ = env_board_seeds(
+        settings.greenhouse_boards,
+        settings.lever_sites,
+        settings.ashby_boards,
+        settings.workday_sites,
+    )
+    return {(seed.provider, seed.token): SEED_SETTINGS[seed.provider] for seed in seeds}
+
+
+def configured_job_providers(session_factory=SessionLocal) -> list[JobProvider]:
+    """The real provider adapters for every enabled board in `job_boards`.
+
+    The environment's board settings are seeded into the table first, so a
+    deployment that has only ever set them keeps working; after that the
+    table decides. Each adapter tells the table how each board answered.
+    A board added, enabled or disabled while the worker runs takes effect
+    when the worker next builds its graphs (a restart).
+    """
+    seed_job_boards(session_factory)
+    store = build_job_board_store(session_factory)
+    by_provider: dict[BoardProvider, dict[str, str]] = {}
+    for board in store.boards(enabled_only=True):
+        by_provider.setdefault(board.provider, {})[board.token] = board.company
+    adapters: dict[BoardProvider, Callable[[dict[str, str]], JobProvider]] = {
+        BoardProvider.GREENHOUSE: lambda boards: GreenhouseProvider(boards, recorder=store),
+        BoardProvider.LEVER: lambda boards: LeverProvider(boards, recorder=store),
+        BoardProvider.ASHBY: lambda boards: AshbyProvider(boards, recorder=store),
+        BoardProvider.WORKDAY: lambda boards: WorkdayProvider(boards, recorder=store),
+    }
+    return [
+        adapters[provider](by_provider[provider])
+        for provider in BoardProvider
+        if by_provider.get(provider)
+    ]
 
 
 def build_job_providers(
     providers: Iterable[JobProvider] | None = None,
     policy: PolicyEngine | None = None,
+    session_factory=SessionLocal,
 ) -> list[GatewayJobProvider]:
     """Build the `providers` a `JobSearchGraph` is handed.
 
     Each is a gateway-backed stand-in for one adapter, so the graph holds no
     HTTP client and every provider call is a recorded `READ_EXTERNAL` decision.
-    Pass `build_policy_engine()` to make those decisions durable.
+    Pass `build_policy_engine()` to make those decisions durable. With no
+    `providers`, the adapters are built from the enabled boards in
+    `job_boards` (`configured_job_providers`).
     """
-    adapters = configured_job_providers() if providers is None else list(providers)
+    adapters = configured_job_providers(session_factory) if providers is None else list(providers)
     gateway = build_tool_gateway(policy=policy, job_providers=adapters)
     return [GatewayJobProvider(adapter.name, gateway) for adapter in adapters]
 
@@ -2134,6 +2205,10 @@ __all__ = [
     "build_policy_engine",
     "build_tool_gateway",
     "configured_job_providers",
+    "build_job_board_store",
+    "build_job_board_registry",
+    "seed_job_boards",
+    "seed_board_names",
     "build_job_providers",
     "build_posting_catalog",
     "build_search_profile_store",

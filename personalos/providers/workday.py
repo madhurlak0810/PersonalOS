@@ -15,8 +15,9 @@ tenant's credentials, so they are not an option for a job seeker. Reading the
 endpoint the public page reads -- at a human pace, read-only, only for
 employers the user names -- is the narrowest compliant-looking path there is,
 but it is the user's call per employer, which is why nothing is watched until
-`WORKDAY_SITES` names a site. Check that site's `robots.txt` and terms before
-adding it. See "Job board coverage" in `docs/ARCHITECTURE_BOUNDARIES.md`.
+a person registers a site and acknowledges they checked its `robots.txt` and
+terms (`personalos.cli boards add workday ... --acknowledge-terms`; a site
+seeded from `WORKDAY_SITES` is imported disabled until then). See "Job board coverage" in `docs/ARCHITECTURE_BOUNDARIES.md`.
 
 **Why it is slow on purpose.** Search results carry no description, so every
 candidate costs one more request. The adapter searches only on the profile's
@@ -33,8 +34,9 @@ from typing import Any
 
 import httpx
 
+from personalos.domain.job_boards import CrawlRecorder, CrawlStatus
 from personalos.domain.job_search import RawPosting, SearchProfile
-from personalos.providers.base import ProviderUnavailable
+from personalos.providers.base import ProviderUnavailable, record_crawl
 from personalos.providers.http import DEFAULT_TIMEOUT_SECONDS, ProviderHttp
 from personalos.providers.text import (
     html_to_text,
@@ -102,6 +104,7 @@ class WorkdayProvider:
         http: ProviderHttp | None = None,
         max_pages: int = DEFAULT_MAX_PAGES,
         max_details: int = DEFAULT_MAX_DETAILS,
+        recorder: CrawlRecorder | None = None,
     ):
         """Take the sites to watch, the request budget, and optionally an HTTP layer."""
         if not sites:
@@ -113,6 +116,7 @@ class WorkdayProvider:
             site.key: (site, company) for site, company in parsed
         }
         self.max_pages = max_pages
+        self.recorder = recorder
         self.max_details = max_details
         self.http = http or ProviderHttp(
             self.name, client=client, timeout=timeout, min_interval=DEFAULT_MIN_INTERVAL_SECONDS
@@ -132,8 +136,12 @@ class WorkdayProvider:
                 paths = await self._search_paths(site, _queries(profile))
             except ProviderUnavailable:
                 logger.warning("workday site '%s' failed during search", site.key, exc_info=True)
+                record_crawl(self.recorder, self.name, site.key, CrawlStatus.FAILED)
                 failed.append(site.key)
                 continue
+            # A search is filtered by the profile, so it says nothing of the
+            # site's total: only that it answered.
+            record_crawl(self.recorder, self.name, site.key, CrawlStatus.OK)
             for path in paths[: self.max_details]:
                 try:
                     payload = await self._payload(site, company, path)

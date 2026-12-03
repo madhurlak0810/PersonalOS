@@ -250,7 +250,11 @@ class Settings(BaseSettings):
     supervisor_max_plan_steps: int = 6
     supervisor_plan_repair_attempts: int = 2
 
-    # Job providers. Greenhouse boards to watch, as board token -> employer
+    # Job providers. These four settings are a seed, imported once into the
+    # `job_boards` table (`personalos.persistence.job_boards`), which is the
+    # source of truth from then on: manage boards with `personalos.cli boards`
+    # or `/v1/boards`. A board already in the table is never changed by them.
+    # Greenhouse boards to watch, as board token -> employer
     # name; a board belongs to one company, so there is no global search.
     # Set as JSON: GREENHOUSE_BOARDS={"acme": "Acme"}
     greenhouse_boards: dict[str, str] = {}
@@ -266,6 +270,8 @@ class Settings(BaseSettings):
     # undocumented endpoint, not a published API (see personalos/providers/
     # workday.py and "Job board coverage" in docs/ARCHITECTURE_BOUNDARIES.md).
     #   WORKDAY_SITES={"acme.wd5.myworkdayjobs.com/AcmeCareers": "Acme"}
+    # A seeded Workday site is imported disabled, until a person enables it
+    # acknowledging they checked its robots.txt and terms.
     workday_sites: dict[str, str] = {}
 
     # Application lifecycle. An application with no activity for this many

@@ -805,6 +805,83 @@
         "title": "AuthMethod",
         "type": "string"
       },
+      "BoardCandidate": {
+        "description": "A board the slug resolver found, for a person to confirm before it is added.",
+        "properties": {
+          "company_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Company Name"
+          },
+          "posting_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Posting Count"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/BoardProvider"
+          },
+          "registered": {
+            "default": false,
+            "title": "Registered",
+            "type": "boolean"
+          },
+          "requires_terms_acknowledgement": {
+            "default": false,
+            "title": "Requires Terms Acknowledgement",
+            "type": "boolean"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "token",
+          "url"
+        ],
+        "title": "BoardCandidate",
+        "type": "object"
+      },
+      "BoardCandidatesResponse": {
+        "description": "What resolution found, for the caller to confirm.",
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/BoardCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "company": {
+            "title": "Company",
+            "type": "string"
+          }
+        },
+        "required": [
+          "company",
+          "candidates"
+        ],
+        "title": "BoardCandidatesResponse",
+        "type": "object"
+      },
       "BoardColumnView": {
         "description": "One lifecycle state: this page's cards in it, and how many match in all.",
         "properties": {
@@ -829,6 +906,17 @@
         ],
         "title": "BoardColumnView",
         "type": "object"
+      },
+      "BoardProvider": {
+        "description": "The job board providers a board can be registered on.",
+        "enum": [
+          "greenhouse",
+          "lever",
+          "ashby",
+          "workday"
+        ],
+        "title": "BoardProvider",
+        "type": "string"
       },
       "BoardResponse": {
         "description": "The board, one column per state, in lifecycle order.",
@@ -1357,6 +1445,16 @@
         "title": "ConstraintStatus",
         "type": "string"
       },
+      "CrawlStatus": {
+        "description": "How a board answered the last time it was read.",
+        "enum": [
+          "ok",
+          "failed",
+          "not_found"
+        ],
+        "title": "CrawlStatus",
+        "type": "string"
+      },
       "Decision": {
         "description": "Outcome of evaluating an intent against policy.",
         "enum": [
@@ -1509,6 +1607,19 @@
         ],
         "title": "EmploymentType",
         "type": "string"
+      },
+      "EnableBoardRequest": {
+        "additionalProperties": false,
+        "description": "Enabling a Workday site the first time needs the acknowledgement.",
+        "properties": {
+          "acknowledge_terms": {
+            "default": false,
+            "title": "Acknowledge Terms",
+            "type": "boolean"
+          }
+        },
+        "title": "EnableBoardRequest",
+        "type": "object"
       },
       "EventDisposition": {
         "description": "Why an outbox event stopped being delivered. Wire-visible.",
@@ -2410,6 +2521,207 @@
           "integrations"
         ],
         "title": "IntegrationsResponse",
+        "type": "object"
+      },
+      "JobBoard": {
+        "description": "One registered board, as the registry, the CLI and `/v1/boards` show it.",
+        "properties": {
+          "added_by": {
+            "title": "Added By",
+            "type": "string"
+          },
+          "company": {
+            "title": "Company",
+            "type": "string"
+          },
+          "consecutive_failures": {
+            "default": 0,
+            "title": "Consecutive Failures",
+            "type": "integer"
+          },
+          "crawl_interval_seconds": {
+            "title": "Crawl Interval Seconds",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "etag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Etag"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "last_crawled_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Crawled At"
+          },
+          "last_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CrawlStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "posting_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Posting Count"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/BoardProvider"
+          },
+          "terms_acknowledged_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terms Acknowledged At"
+          },
+          "terms_acknowledged_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terms Acknowledged By"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "url": {
+            "description": "The board's public page.",
+            "readOnly": true,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "token",
+          "company",
+          "enabled",
+          "crawl_interval_seconds",
+          "added_by",
+          "created_at",
+          "updated_at",
+          "url"
+        ],
+        "title": "JobBoard",
+        "type": "object"
+      },
+      "JobBoardInput": {
+        "additionalProperties": false,
+        "description": "A board to add. The token is validated against the provider before it is stored.",
+        "properties": {
+          "acknowledge_terms": {
+            "default": false,
+            "title": "Acknowledge Terms",
+            "type": "boolean"
+          },
+          "company": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Company"
+          },
+          "crawl_interval_seconds": {
+            "default": 21600,
+            "maximum": 604800.0,
+            "minimum": 900.0,
+            "title": "Crawl Interval Seconds",
+            "type": "integer"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/BoardProvider"
+          },
+          "token": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "token"
+        ],
+        "title": "JobBoardInput",
+        "type": "object"
+      },
+      "JobBoardsResponse": {
+        "description": "Every board that matched.",
+        "properties": {
+          "boards": {
+            "items": {
+              "$ref": "#/components/schemas/JobBoard"
+            },
+            "title": "Boards",
+            "type": "array"
+          }
+        },
+        "required": [
+          "boards"
+        ],
+        "title": "JobBoardsResponse",
         "type": "object"
       },
       "JobMatch": {
@@ -5201,6 +5513,338 @@
         "summary": "Whoami",
         "tags": [
           "auth"
+        ]
+      }
+    },
+    "/v1/boards": {
+      "get": {
+        "description": "Every registered board, with when it was last read and how that went.",
+        "operationId": "list_boards_v1_boards_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "provider",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BoardProvider"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Provider"
+            }
+          },
+          {
+            "description": "true: only enabled boards",
+            "in": "query",
+            "name": "enabled",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "true: only enabled boards",
+              "title": "Enabled"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobBoardsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Boards",
+        "tags": [
+          "boards"
+        ]
+      },
+      "post": {
+        "description": "Validate a board against its provider and register it.",
+        "operationId": "add_board_v1_boards_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobBoardInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobBoard"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Add Board",
+        "tags": [
+          "boards"
+        ]
+      }
+    },
+    "/v1/boards/resolve": {
+      "get": {
+        "description": "Candidate boards for a company, from the four public APIs. Adds nothing.",
+        "operationId": "resolve_boards_v1_boards_resolve_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "company",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Company",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardCandidatesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Resolve Boards",
+        "tags": [
+          "boards"
+        ]
+      }
+    },
+    "/v1/boards/{board_id}": {
+      "delete": {
+        "description": "Remove a board. Returns what was removed.",
+        "operationId": "remove_board_v1_boards__board_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "board_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Board Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobBoard"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Remove Board",
+        "tags": [
+          "boards"
+        ]
+      }
+    },
+    "/v1/boards/{board_id}/disable": {
+      "post": {
+        "description": "Turn a board off. It stays registered, with its history.",
+        "operationId": "disable_board_v1_boards__board_id__disable_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "board_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Board Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobBoard"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Disable Board",
+        "tags": [
+          "boards"
+        ]
+      }
+    },
+    "/v1/boards/{board_id}/enable": {
+      "post": {
+        "description": "Turn a board on.",
+        "operationId": "enable_board_v1_boards__board_id__enable_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "board_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Board Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/EnableBoardRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobBoard"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Enable Board",
+        "tags": [
+          "boards"
         ]
       }
     },

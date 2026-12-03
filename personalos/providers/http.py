@@ -184,6 +184,7 @@ class ProviderHttp:
             f"{self.provider} answered {url} with HTTP {response.status_code}",
             retry_after=retry_after,
         )
+        failure.status_code = response.status_code
         if response.status_code not in _RETRYABLE_STATUSES:
             # A 4xx other than "slow down" will not improve with time.
             raise failure

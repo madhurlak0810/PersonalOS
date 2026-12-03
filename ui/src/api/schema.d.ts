@@ -201,6 +201,110 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/boards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Boards
+         * @description Every registered board, with when it was last read and how that went.
+         */
+        get: operations["list_boards_v1_boards_get"];
+        put?: never;
+        /**
+         * Add Board
+         * @description Validate a board against its provider and register it.
+         */
+        post: operations["add_board_v1_boards_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/boards/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Resolve Boards
+         * @description Candidate boards for a company, from the four public APIs. Adds nothing.
+         */
+        get: operations["resolve_boards_v1_boards_resolve_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/boards/{board_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Board
+         * @description Remove a board. Returns what was removed.
+         */
+        delete: operations["remove_board_v1_boards__board_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/boards/{board_id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disable Board
+         * @description Turn a board off. It stays registered, with its history.
+         */
+        post: operations["disable_board_v1_boards__board_id__disable_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/boards/{board_id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enable Board
+         * @description Turn a board on.
+         */
+        post: operations["enable_board_v1_boards__board_id__enable_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chat": {
         parameters: {
             query?: never;
@@ -962,6 +1066,41 @@ export interface components {
          */
         AuthMethod: "local_token" | "stream_ticket" | "disabled" | "system";
         /**
+         * BoardCandidate
+         * @description A board the slug resolver found, for a person to confirm before it is added.
+         */
+        BoardCandidate: {
+            /** Company Name */
+            company_name?: string | null;
+            /** Posting Count */
+            posting_count?: number | null;
+            provider: components["schemas"]["BoardProvider"];
+            /**
+             * Registered
+             * @default false
+             */
+            registered: boolean;
+            /**
+             * Requires Terms Acknowledgement
+             * @default false
+             */
+            requires_terms_acknowledgement: boolean;
+            /** Token */
+            token: string;
+            /** Url */
+            url: string;
+        };
+        /**
+         * BoardCandidatesResponse
+         * @description What resolution found, for the caller to confirm.
+         */
+        BoardCandidatesResponse: {
+            /** Candidates */
+            candidates: components["schemas"]["BoardCandidate"][];
+            /** Company */
+            company: string;
+        };
+        /**
          * BoardColumnView
          * @description One lifecycle state: this page's cards in it, and how many match in all.
          */
@@ -972,6 +1111,12 @@ export interface components {
             /** Total */
             total: number;
         };
+        /**
+         * BoardProvider
+         * @description The job board providers a board can be registered on.
+         * @enum {string}
+         */
+        BoardProvider: "greenhouse" | "lever" | "ashby" | "workday";
         /**
          * BoardResponse
          * @description The board, one column per state, in lifecycle order.
@@ -1222,6 +1367,12 @@ export interface components {
          */
         ConstraintStatus: "passed" | "failed" | "unknown";
         /**
+         * CrawlStatus
+         * @description How a board answered the last time it was read.
+         * @enum {string}
+         */
+        CrawlStatus: "ok" | "failed" | "not_found";
+        /**
          * Decision
          * @description Outcome of evaluating an intent against policy.
          * @enum {string}
@@ -1299,6 +1450,17 @@ export interface components {
          * @enum {string}
          */
         EmploymentType: "full_time" | "part_time" | "contract" | "internship" | "temporary";
+        /**
+         * EnableBoardRequest
+         * @description Enabling a Workday site the first time needs the acknowledgement.
+         */
+        EnableBoardRequest: {
+            /**
+             * Acknowledge Terms
+             * @default false
+             */
+            acknowledge_terms: boolean;
+        };
         /**
          * EventDisposition
          * @description Why an outbox event stopped being delivered. Wire-visible.
@@ -1702,6 +1864,90 @@ export interface components {
         IntegrationsResponse: {
             /** Integrations */
             integrations: components["schemas"]["IntegrationStatus"][];
+        };
+        /**
+         * JobBoard
+         * @description One registered board, as the registry, the CLI and `/v1/boards` show it.
+         */
+        JobBoard: {
+            /** Added By */
+            added_by: string;
+            /** Company */
+            company: string;
+            /**
+             * Consecutive Failures
+             * @default 0
+             */
+            consecutive_failures: number;
+            /** Crawl Interval Seconds */
+            crawl_interval_seconds: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Etag */
+            etag?: string | null;
+            /** Id */
+            id: number;
+            /** Last Crawled At */
+            last_crawled_at?: string | null;
+            last_status?: components["schemas"]["CrawlStatus"] | null;
+            /** Posting Count */
+            posting_count?: number | null;
+            provider: components["schemas"]["BoardProvider"];
+            /** Terms Acknowledged At */
+            terms_acknowledged_at?: string | null;
+            /** Terms Acknowledged By */
+            terms_acknowledged_by?: string | null;
+            /** Token */
+            token: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Url
+             * @description The board's public page.
+             */
+            readonly url: string;
+        };
+        /**
+         * JobBoardInput
+         * @description A board to add. The token is validated against the provider before it is stored.
+         */
+        JobBoardInput: {
+            /**
+             * Acknowledge Terms
+             * @default false
+             */
+            acknowledge_terms: boolean;
+            /** Company */
+            company?: string | null;
+            /**
+             * Crawl Interval Seconds
+             * @default 21600
+             */
+            crawl_interval_seconds: number;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            provider: components["schemas"]["BoardProvider"];
+            /** Token */
+            token: string;
+        };
+        /**
+         * JobBoardsResponse
+         * @description Every board that matched.
+         */
+        JobBoardsResponse: {
+            /** Boards */
+            boards: components["schemas"]["JobBoard"][];
         };
         /**
          * JobMatch
@@ -2926,6 +3172,200 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WhoAmIResponse"];
+                };
+            };
+        };
+    };
+    list_boards_v1_boards_get: {
+        parameters: {
+            query?: {
+                provider?: components["schemas"]["BoardProvider"] | null;
+                /** @description true: only enabled boards */
+                enabled?: boolean | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBoardsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_board_v1_boards_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JobBoardInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBoard"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resolve_boards_v1_boards_resolve_get: {
+        parameters: {
+            query: {
+                company: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardCandidatesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_board_v1_boards__board_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBoard"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disable_board_v1_boards__board_id__disable_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBoard"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    enable_board_v1_boards__board_id__enable_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["EnableBoardRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBoard"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

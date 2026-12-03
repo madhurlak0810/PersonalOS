@@ -16,10 +16,12 @@ Two things a provider is *not*:
   parsed for directives; see "Untrusted posting text" in the boundaries doc.
 """
 
+import logging
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
 from personalos.domain.errors import ToolFailure
+from personalos.domain.job_boards import CrawlRecorder, CrawlStatus
 from personalos.domain.job_search import RawPosting, SearchProfile
 
 
@@ -29,6 +31,9 @@ class ProviderUnavailable(ToolFailure):
     Retryable (via `ToolFailure`): a job board timing out is the ordinary
     transient failure `dispatch_with_retry` exists for.
     """
+
+    #: The HTTP status the provider answered with, when it answered at all.
+    status_code: int | None = None
 
 
 @runtime_checkable
@@ -55,4 +60,24 @@ class JobProvider(Protocol):
     # does not. `JobProviderInvoker` treats a provider without one as healthy.
 
 
-__all__ = ["JobProvider", "ProviderUnavailable"]
+def record_crawl(
+    recorder: CrawlRecorder | None,
+    provider: str,
+    token: str,
+    status: CrawlStatus,
+    *,
+    posting_count: int | None = None,
+) -> None:
+    """Tell `recorder`, if any, how one board answered. Never raises: bookkeeping
+    must not fail a search."""
+    if recorder is None:
+        return
+    try:
+        recorder.record(provider, token, status, posting_count=posting_count)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning(
+            "could not record a crawl of %s board %s", provider, token, exc_info=True
+        )
+
+
+__all__ = ["JobProvider", "ProviderUnavailable", "record_crawl"]

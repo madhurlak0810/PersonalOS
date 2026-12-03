@@ -1,0 +1,65 @@
+{
+  "description": "Recorded-shape responses from the four job board providers' public read APIs, as the board registry's probe and slug resolver see them (tests/unit/test_job_boards.py). Synthetic: 'Acme Robotics' is no real employer, and its boards sit under a different slug on each provider so resolution has to try them all. Shapes mirror each API as observed in November 2026. A request for any other route is answered with the provider's own 404 body under `not_found`.",
+  "company": "Acme Robotics",
+  "routes": {
+    "GET https://boards-api.greenhouse.io/v1/boards/acme": {
+      "name": "Acme Robotics",
+      "content": "<p>Acme Robotics builds warehouse robots.</p>"
+    },
+    "GET https://api.lever.co/v0/postings/acme-robotics": [
+      {
+        "id": "5f1c2b7e-3a1d-4c55-9f0e-2b6a8d7c9e01",
+        "text": "Senior Backend Engineer",
+        "hostedUrl": "https://jobs.lever.co/acme-robotics/5f1c2b7e-3a1d-4c55-9f0e-2b6a8d7c9e01",
+        "applyUrl": "https://jobs.lever.co/acme-robotics/5f1c2b7e-3a1d-4c55-9f0e-2b6a8d7c9e01/apply",
+        "categories": {"location": "Remote - US", "team": "Engineering", "commitment": "Full-time"},
+        "createdAt": 1761000000000,
+        "descriptionPlain": "Acme Robotics builds warehouse robots.",
+        "lists": [],
+        "workplaceType": "remote"
+      }
+    ],
+    "GET https://api.ashbyhq.com/posting-api/job-board/acmerobotics": {
+      "apiVersion": "1",
+      "jobs": [
+        {
+          "id": "0b9f6a52-8e1c-4d3a-a7b2-5c4e3f2d1a10",
+          "title": "Robotics Software Engineer",
+          "location": "Boston, MA",
+          "isListed": true,
+          "isRemote": false,
+          "jobUrl": "https://jobs.ashbyhq.com/acmerobotics/0b9f6a52-8e1c-4d3a-a7b2-5c4e3f2d1a10",
+          "publishedAt": "2026-10-28T15:00:00.000Z"
+        },
+        {
+          "id": "7c2d9e14-0f3b-4a6c-8d5e-1b2a3c4d5e6f",
+          "title": "Internal Transfer: Firmware Lead",
+          "location": "Boston, MA",
+          "isListed": false,
+          "isRemote": false,
+          "jobUrl": "https://jobs.ashbyhq.com/acmerobotics/7c2d9e14-0f3b-4a6c-8d5e-1b2a3c4d5e6f",
+          "publishedAt": "2026-10-29T15:00:00.000Z"
+        }
+      ]
+    },
+    "POST https://acmerobotics.wd5.myworkdayjobs.com/wday/cxs/acmerobotics/External/jobs": {
+      "total": 42,
+      "jobPostings": [
+        {
+          "title": "Controls Engineer",
+          "externalPath": "/job/Boston-MA/Controls-Engineer_R-1001",
+          "locationsText": "Boston, MA",
+          "postedOn": "Posted 3 Days Ago",
+          "bulletFields": ["R-1001"]
+        }
+      ],
+      "facets": []
+    }
+  },
+  "not_found": {
+    "boards-api.greenhouse.io": {"status": 404, "error": "Job board not found"},
+    "api.lever.co": {"ok": false, "error": "Document not found"},
+    "api.ashbyhq.com": {"success": false, "errorInfo": {"code": "not_found"}},
+    "myworkdayjobs.com": {"errorCode": "HTTP_404", "message": "Not Found"}
+  }
+}

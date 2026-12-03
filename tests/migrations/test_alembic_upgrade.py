@@ -56,6 +56,7 @@ EXPECTED_TABLES = {
     "pending_checkpoints",
     "credentials",
     "documents",
+    "job_boards",
 }
 
 
