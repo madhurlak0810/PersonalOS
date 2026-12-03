@@ -248,7 +248,21 @@
           "salary_max": null,
           "remote": true,
           "posted_at": "2026-10-20T10:00:00-04:00",
-          "skills": [],
+          "skills": [
+            "python",
+            "postgresql"
+          ],
+          "requirements": [
+            {
+              "skill": "python",
+              "level": "required"
+            },
+            {
+              "skill": "postgresql",
+              "level": "required"
+            }
+          ],
+          "extractor_version": "vocabulary-rules-1+vocab-2026.12.1",
           "dedupe_key": "acme|senior backend engineer|c8ecf50273b340617b708a590e9ff2190846ca24a559636bb533dce9c1c1561f",
           "description_hash": "6b7c61f7097216da4ec7ad914fc0d2df4f6fc2dff9c59c1411710aa5fecd0e2a"
         },
@@ -264,7 +278,16 @@
           "salary_max": null,
           "remote": false,
           "posted_at": "2026-10-20T10:00:00-04:00",
-          "skills": [],
+          "skills": [
+            "typescript"
+          ],
+          "requirements": [
+            {
+              "skill": "typescript",
+              "level": "required"
+            }
+          ],
+          "extractor_version": "vocabulary-rules-1+vocab-2026.12.1",
           "dedupe_key": "acme|frontend engineer|4540e1f15cea80a767c207936da066de1a5a52c692d067b90c64faef5b022478",
           "description_hash": "94af811b35a47fcc1758278e09afe15402f3a548f8c2820a4a24028fc80ac733"
         },
@@ -280,7 +303,21 @@
           "salary_max": null,
           "remote": true,
           "posted_at": "2026-10-20T10:00:00-04:00",
-          "skills": [],
+          "skills": [
+            "python",
+            "postgresql"
+          ],
+          "requirements": [
+            {
+              "skill": "python",
+              "level": "required"
+            },
+            {
+              "skill": "postgresql",
+              "level": "required"
+            }
+          ],
+          "extractor_version": "vocabulary-rules-1+vocab-2026.12.1",
           "dedupe_key": "acme|backend engineer payments|0b0ca979ca809f7cdc1adcc140080bb0258661f88ae2ca3f55ae5008dec2e589",
           "description_hash": "70aa341fb186a31129de6bdd027943e67702cb73543a8b652b275fd0b7271adb"
         }
@@ -527,7 +564,21 @@
           "salary_max": 210000,
           "remote": true,
           "posted_at": "2026-10-20T14:00:00Z",
-          "skills": [],
+          "skills": [
+            "python",
+            "postgresql"
+          ],
+          "requirements": [
+            {
+              "skill": "python",
+              "level": "required"
+            },
+            {
+              "skill": "postgresql",
+              "level": "required"
+            }
+          ],
+          "extractor_version": "vocabulary-rules-1+vocab-2026.12.1",
           "dedupe_key": "acme|senior backend engineer|c8ecf50273b340617b708a590e9ff2190846ca24a559636bb533dce9c1c1561f",
           "description_hash": "6b7c61f7097216da4ec7ad914fc0d2df4f6fc2dff9c59c1411710aa5fecd0e2a"
         },
@@ -544,6 +595,8 @@
           "remote": false,
           "posted_at": "2026-10-20T14:00:00Z",
           "skills": [],
+          "requirements": [],
+          "extractor_version": "vocabulary-rules-1+vocab-2026.12.1",
           "dedupe_key": "acme|data engineer|f8485ac63dc42f9ea984a4d43920a95b97964a332915f2950988a4222d024961",
           "description_hash": "cfe191a355cfbce54155da00f53c36ddd95aa98b9252b580c96e1a1e650e9722"
         },
@@ -559,7 +612,21 @@
           "salary_max": null,
           "remote": true,
           "posted_at": "2026-10-20T14:00:00Z",
-          "skills": [],
+          "skills": [
+            "python",
+            "postgresql"
+          ],
+          "requirements": [
+            {
+              "skill": "python",
+              "level": "required"
+            },
+            {
+              "skill": "postgresql",
+              "level": "required"
+            }
+          ],
+          "extractor_version": "vocabulary-rules-1+vocab-2026.12.1",
           "dedupe_key": "acme|backend engineer payments|0b0ca979ca809f7cdc1adcc140080bb0258661f88ae2ca3f55ae5008dec2e589",
           "description_hash": "70aa341fb186a31129de6bdd027943e67702cb73543a8b652b275fd0b7271adb"
         },
@@ -576,6 +643,8 @@
           "remote": true,
           "posted_at": null,
           "skills": [],
+          "requirements": [],
+          "extractor_version": "vocabulary-rules-1+vocab-2026.12.1",
           "dedupe_key": "acme|site reliability engineer|3b551b5041df6fea9dda78a937af2d85e1297309a54ab9aa468d96fa2125c6ba",
           "description_hash": "3a0be17101a5aa0dd399c6708de99271298392b550f304b13e22959d45dc6752"
         }
@@ -774,7 +843,21 @@
           "salary_max": 210000,
           "remote": true,
           "posted_at": "2026-10-21T14:29:08.532000Z",
-          "skills": [],
+          "skills": [
+            "python",
+            "postgresql"
+          ],
+          "requirements": [
+            {
+              "skill": "python",
+              "level": "required"
+            },
+            {
+              "skill": "postgresql",
+              "level": "required"
+            }
+          ],
+          "extractor_version": "vocabulary-rules-1+vocab-2026.12.1",
           "dedupe_key": "acme|senior backend engineer|c8ecf50273b340617b708a590e9ff2190846ca24a559636bb533dce9c1c1561f",
           "description_hash": "6b7c61f7097216da4ec7ad914fc0d2df4f6fc2dff9c59c1411710aa5fecd0e2a"
         },
@@ -791,6 +874,8 @@
           "remote": false,
           "posted_at": "2026-10-21T14:29:08.532000Z",
           "skills": [],
+          "requirements": [],
+          "extractor_version": "vocabulary-rules-1+vocab-2026.12.1",
           "dedupe_key": "acme|product designer|6e08cfb9a1e3e47450ef8a2177daa0a23dc6ba1c48d9a753e3011aa935b607bd",
           "description_hash": "6cc2429ff9d99d9cd879cf92e40f514f6d4cec6dc85d6e483b2917ec9f7e45cd"
         },
@@ -806,7 +891,21 @@
           "salary_max": null,
           "remote": true,
           "posted_at": "2026-10-21T14:29:08.532000Z",
-          "skills": [],
+          "skills": [
+            "python",
+            "postgresql"
+          ],
+          "requirements": [
+            {
+              "skill": "python",
+              "level": "required"
+            },
+            {
+              "skill": "postgresql",
+              "level": "required"
+            }
+          ],
+          "extractor_version": "vocabulary-rules-1+vocab-2026.12.1",
           "dedupe_key": "acme|backend engineer payments|0b0ca979ca809f7cdc1adcc140080bb0258661f88ae2ca3f55ae5008dec2e589",
           "description_hash": "70aa341fb186a31129de6bdd027943e67702cb73543a8b652b275fd0b7271adb"
         }
@@ -1020,7 +1119,21 @@
           "salary_max": null,
           "remote": true,
           "posted_at": "2026-10-22T00:00:00",
-          "skills": [],
+          "skills": [
+            "python",
+            "postgresql"
+          ],
+          "requirements": [
+            {
+              "skill": "python",
+              "level": "required"
+            },
+            {
+              "skill": "postgresql",
+              "level": "required"
+            }
+          ],
+          "extractor_version": "vocabulary-rules-1+vocab-2026.12.1",
           "dedupe_key": "acme|senior backend engineer|c8ecf50273b340617b708a590e9ff2190846ca24a559636bb533dce9c1c1561f",
           "description_hash": "6b7c61f7097216da4ec7ad914fc0d2df4f6fc2dff9c59c1411710aa5fecd0e2a"
         },
@@ -1037,6 +1150,8 @@
           "remote": false,
           "posted_at": "2026-10-22T00:00:00",
           "skills": [],
+          "requirements": [],
+          "extractor_version": "vocabulary-rules-1+vocab-2026.12.1",
           "dedupe_key": "acme|solutions architect|dfa6ae3956d14479ed712409b45a7469715f2c9b0fd76e9823be00a87c101405",
           "description_hash": "c3f4748c4d33f22809b3103e01eb6a4029cc10bf0acb66d20233e6de9819c452"
         },
@@ -1052,7 +1167,21 @@
           "salary_max": null,
           "remote": true,
           "posted_at": "2026-10-22T00:00:00",
-          "skills": [],
+          "skills": [
+            "python",
+            "postgresql"
+          ],
+          "requirements": [
+            {
+              "skill": "python",
+              "level": "required"
+            },
+            {
+              "skill": "postgresql",
+              "level": "required"
+            }
+          ],
+          "extractor_version": "vocabulary-rules-1+vocab-2026.12.1",
           "dedupe_key": "acme|backend engineer payments|0b0ca979ca809f7cdc1adcc140080bb0258661f88ae2ca3f55ae5008dec2e589",
           "description_hash": "70aa341fb186a31129de6bdd027943e67702cb73543a8b652b275fd0b7271adb"
         }

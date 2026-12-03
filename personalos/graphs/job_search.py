@@ -201,6 +201,7 @@ from personalos.domain.job_search import (
     NormalizedPosting,
     PersistedApplication,
     PersistedPosting,
+    PostingRequirement,
     ProviderFailure,
     RawPosting,
     Recommendation,
@@ -210,6 +211,7 @@ from personalos.domain.job_search import (
     SearchProfile,
     ShortlistEntry,
     authorize_execution,
+    strip_unsafe_chars,
 )
 from personalos.domain.models import (
     ApplicationLifecycleState,
@@ -242,6 +244,8 @@ from personalos.domain.recruiter_events import (
     triage,
 )
 from personalos.domain.redaction import redact
+from personalos.domain.requirements import RequirementExtractor, VocabularyRequirementExtractor
+from personalos.domain.skills import fold_text, mentions
 from personalos.domain.workflow import job_search_thread_id
 from personalos.observability.structured_logging import LogEvent
 from personalos.observability.tracing import traced_node
@@ -736,6 +740,14 @@ class DictPostingNormalizer:
         "posted_at": ("posted_at", "date_posted"),
     }
 
+    def __init__(self, requirement_extractor: RequirementExtractor | None = None):
+        """Bind the extractor that reads requirements out of posting text.
+
+        Defaults to the deterministic vocabulary extractor. It runs only on a
+        payload that states no `skills` of its own.
+        """
+        self.requirement_extractor = requirement_extractor or VocabularyRequirementExtractor()
+
     def normalize(self, raw: RawPosting) -> NormalizedPosting | None:
         """Build a `NormalizedPosting`, or return `None` if the payload is unusable."""
         payload = raw.payload
@@ -771,6 +783,19 @@ class DictPostingNormalizer:
             logger.warning("dropping posting from provider '%s': url is not http(s)", raw.provider)
             return None
 
+        description = str(picked["description"] or "")
+        stated_skills = tuple(str(skill) for skill in (picked["skills"] or ()))
+        requirements: tuple[PostingRequirement, ...] = ()
+        extractor_version: str | None = None
+        if not stated_skills:
+            # The board gave prose, not a skills list: read the requirements
+            # out of it. Only vocabulary names can come back.
+            extractor = self.requirement_extractor
+            requirements = extractor.extract(
+                strip_unsafe_chars(description), _sections(payload.get("sections"))
+            )
+            extractor_version = extractor.version
+
         try:
             return NormalizedPosting(
                 source=raw.provider,
@@ -779,12 +804,14 @@ class DictPostingNormalizer:
                 company=str(picked["company"]),
                 location=_as_str(picked["location"]),
                 url=_as_str(picked["url"]),
-                description=str(picked["description"] or ""),
+                description=description,
                 salary_min=_as_int(picked["salary_min"]),
                 salary_max=_as_int(picked["salary_max"]),
                 remote=bool(picked["remote"]),
                 posted_at=_as_datetime(picked["posted_at"]),
-                skills=tuple(str(skill) for skill in (picked["skills"] or ())),
+                skills=stated_skills or tuple(item.skill for item in requirements),
+                requirements=requirements,
+                extractor_version=extractor_version,
                 raw=dict(payload),
             )
         except (JobSearchContractError, ValueError, TypeError):
@@ -792,6 +819,33 @@ class DictPostingNormalizer:
                 "dropping unnormalizable posting from provider '%s'", raw.provider, exc_info=True
             )
             return None
+
+
+#: Most titled sections read from one payload; more is not a posting.
+_MAX_SECTIONS = 50
+
+
+def _sections(value: Any) -> list[tuple[str | None, str]] | None:
+    """A payload's `sections` as `(heading, text)` pairs, or `None`.
+
+    Boards that split a posting into titled blocks (Lever's `lists`) pass
+    them as `[{"heading": ..., "text": ...}]`. Anything else in that shape --
+    a non-list, a block without text, a heading that is not text -- is
+    skipped; the extractor then reads the description instead.
+    """
+    if not isinstance(value, list) or not value:
+        return None
+    sections: list[tuple[str | None, str]] = []
+    for block in value[:_MAX_SECTIONS]:
+        if not isinstance(block, dict):
+            continue
+        heading, text = block.get("heading"), block.get("text")
+        if not isinstance(text, str) or (heading is not None and not isinstance(heading, str)):
+            continue
+        sections.append(
+            (strip_unsafe_chars(heading) if heading else None, strip_unsafe_chars(text))
+        )
+    return sections or None
 
 
 def _as_str(value: Any) -> str | None:
@@ -2638,10 +2692,17 @@ def _hard_filter_reason(
                 f"posting salary ceiling {posting.salary_max} is below the floor "
                 f"{profile.salary_min}"
             )
-    if profile.must_have_skills:
-        haystack = f"{posting.title}\n{posting.description}\n{' '.join(posting.skills)}".lower()
+    if profile.excluded_keywords or profile.must_have_skills:
+        # Whole words through the skills vocabulary's aliases: "go" is not in
+        # "good", and a must-have "postgres" is met by a stated "postgresql".
+        haystack = fold_text(f"{posting.title}\n{posting.description}\n{', '.join(posting.skills)}")
+        excluded = [term for term in profile.excluded_keywords if mentions(haystack, term)]
+        if excluded:
+            return f"posting mentions excluded keyword(s): {', '.join(excluded)}"
         missing = [
-            skill for skill in profile.must_have_skills if skill.strip().lower() not in haystack
+            skill
+            for skill in profile.must_have_skills
+            if skill.strip() and not mentions(haystack, skill)
         ]
         if missing:
             return f"posting does not mention required skill(s): {', '.join(missing)}"

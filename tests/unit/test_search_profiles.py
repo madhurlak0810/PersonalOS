@@ -53,6 +53,7 @@ PROFILE = {
     "keywords": ["python"],
     "must_have_skills": [],
     "excluded_companies": ["Initech"],
+    "excluded_keywords": ["clearance required"],
     "salary_min": 90000,
     "salary_max": 130000,
     "min_score": 0.6,
@@ -231,6 +232,7 @@ def test_a_chat_started_job_search_loads_the_actors_stored_profile(client, facto
     assert searched.profile_version == 2
     assert searched.target_roles == ("Staff Engineer",)
     assert searched.must_have_skills == ("python",)
+    assert searched.excluded_keywords == ("clearance required",)
     assert searched.requires_visa_sponsorship is True
 
 

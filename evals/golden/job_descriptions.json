@@ -171,6 +171,23 @@
         "sam": {"recommendation_in": ["APPLY", "MAYBE"], "relevant": true},
         "riley": {"recommendation_in": ["APPLY", "MAYBE"], "relevant": true}
       }
+    },
+    {
+      "id": "jd-wayne-board-data",
+      "comment": "Shaped like a real board posting: no `skills` key, requirements only in the flattened description under headings. The requirement extractor has to find them for this strong fit to reach APPLY under the rules config.",
+      "payload": {
+        "title": "Senior Data Engineer",
+        "company": "Wayne Analytics",
+        "location": "Remote - US",
+        "remote": true,
+        "salary_min": 185000,
+        "salary_max": 225000,
+        "description": "Wayne Analytics turns logistics telemetry into forecasts for regional carriers.\nWhat you'll do\nOwn the batch pipelines that feed our forecasting models\nSet modelling standards for the warehouse\nWhat you'll bring\n5+ years building batch pipelines with Spark\nAirflow in production\ndbt for warehouse modelling\nStrong Python\nNice to have\nSnowflake or BigQuery\nBenefits\nRemote within US time zones."
+      },
+      "expected": {
+        "sam": {"recommendation_in": ["SKIP", "MAYBE"], "relevant": false},
+        "riley": {"recommendation_in": ["APPLY"], "relevant": true}
+      }
     }
   ]
 }

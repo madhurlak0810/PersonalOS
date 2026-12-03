@@ -999,6 +999,8 @@ export interface components {
             employment_types?: components["schemas"]["EmploymentType"][];
             /** Excluded Companies */
             excluded_companies?: string[];
+            /** Excluded Keywords */
+            excluded_keywords?: string[];
             /** Keywords */
             keywords?: string[];
             /**

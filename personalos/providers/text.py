@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from personalos.domain.job_search import SearchProfile
+from personalos.domain.skills import fold_text, mentions, title_matches_role
 
 #: Tags whose end marks a line break when HTML is flattened to text.
 _BLOCK_TAGS = re.compile(r"</?(?:p|div|br|li|ul|ol|h[1-6]|tr)\b[^>]*>", re.IGNORECASE)
@@ -86,23 +87,35 @@ def unique(values: Sequence[str | None]) -> list[str]:
     return list(seen)
 
 
-def search_terms(profile: SearchProfile) -> list[str]:
-    """The profile's roles and keywords, lower-cased, blanks dropped."""
-    return [term.lower() for term in (*profile.target_roles, *profile.keywords) if term.strip()]
-
-
 def matches(payload: Mapping[str, Any], profile: SearchProfile) -> bool:
-    """True when a posting mentions any of the profile's roles or keywords.
+    """True when a posting names one of the profile's roles or keywords.
 
-    A profile with neither matches everything. This is a coarse recall filter
-    standing in for the search endpoint most boards do not have; precision is
-    `hard_filter` and the scorer's job.
+    A coarse recall filter standing in for the search endpoint most boards do
+    not have; precision is `hard_filter` and the scorer's job. Still, coarse
+    is not sloppy:
+
+    - Terms match whole words, through the skills vocabulary's aliases
+      (`personalos.domain.skills`): "ml" does not match "html", "go" does not
+      match "good", and "SRE" matches "site reliability".
+    - A target role also matches a title that differs from it only in level
+      or qualifiers: "Backend Engineer" matches "Sr. Backend Engineer II,
+      Payments".
+    - A posting naming any of `excluded_keywords` never matches.
+
+    A profile with no roles or keywords matches everything not excluded.
     """
-    terms = search_terms(profile)
-    if not terms:
+    title = text(payload.get("title")) or ""
+    description = text(payload.get("description")) or ""
+    haystack = fold_text(f"{title}\n{description}")
+    if any(term.strip() and mentions(haystack, term) for term in profile.excluded_keywords):
+        return False
+    roles = [role for role in profile.target_roles if role.strip()]
+    keywords = [keyword for keyword in profile.keywords if keyword.strip()]
+    if not roles and not keywords:
         return True
-    haystack = f"{payload.get('title') or ''} {payload.get('description') or ''}".lower()
-    return any(term in haystack for term in terms)
+    if any(title_matches_role(title, role) for role in roles):
+        return True
+    return any(mentions(haystack, term) for term in (*roles, *keywords))
 
 
 __all__ = [
@@ -113,7 +126,6 @@ __all__ = [
     "mapping",
     "matches",
     "number",
-    "search_terms",
     "text",
     "unique",
 ]

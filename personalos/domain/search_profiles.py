@@ -79,6 +79,8 @@ class CandidateProfileInput(BaseModel):
     keywords: _Texts
     must_have_skills: _Texts
     excluded_companies: _Texts
+    #: Phrases that rule a posting out ("clearance required", "on-site only").
+    excluded_keywords: _Texts
     salary_min: int | None = Field(default=None, ge=0)
     salary_max: int | None = Field(default=None, ge=0)
     min_score: float = Field(default=DEFAULT_MIN_SCORE, ge=0.0, le=1.0)

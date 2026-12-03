@@ -905,6 +905,16 @@
             "title": "Excluded Companies",
             "type": "array"
           },
+          "excluded_keywords": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Excluded Keywords",
+            "type": "array"
+          },
           "keywords": {
             "items": {
               "maxLength": 200,
