@@ -49,6 +49,7 @@ from personalos.domain.models import (
     validate_evidence_links,
     validate_idempotency_key,
 )
+from personalos.domain.skills import SKILL_NAMES
 
 #: Hard cap on how many postings a single run may shortlist. The shortlist is
 #: the hand-off point to work that costs money and attention (packet
@@ -195,6 +196,9 @@ class SearchProfile(_Value):
     keywords: tuple[str, ...] = ()
     must_have_skills: tuple[str, ...] = ()
     excluded_companies: tuple[str, ...] = ()
+    #: Phrases that rule a posting out wherever they appear in its title or
+    #: text ("clearance required", "on-site only"), matched on whole words.
+    excluded_keywords: tuple[str, ...] = ()
     #: Levels and engagement types the candidate will accept. Empty means no
     #: preference was stated, which is not the same as accepting none.
     seniority_levels: tuple[SeniorityLevel, ...] = ()
@@ -258,6 +262,33 @@ class ProviderFailure(_Value):
     error_code: str | None = None
 
 
+class RequirementLevel(str, Enum):
+    """Whether a posting asks for a skill outright or would merely like it."""
+
+    REQUIRED = "required"
+    PREFERRED = "preferred"
+
+
+class PostingRequirement(_Value):
+    """One skill a posting asks for, as the requirement extractor read it.
+
+    `skill` is always a canonical name from the skills vocabulary
+    (`personalos.domain.skills`), never text lifted from the posting: posting
+    text is untrusted, and a requirement is something the scorer and the
+    drafting prompts act on.
+    """
+
+    skill: str
+    level: RequirementLevel = RequirementLevel.REQUIRED
+
+    @field_validator("skill")
+    @classmethod
+    def _in_vocabulary(cls, value: str) -> str:
+        if value not in SKILL_NAMES:
+            raise JobSearchContractError(f"'{value}' is not a skill in the vocabulary")
+        return value
+
+
 class NormalizedPosting(_Value):
     """A posting in the one shape the rest of the pipeline understands.
 
@@ -280,6 +311,14 @@ class NormalizedPosting(_Value):
     remote: bool = False
     posted_at: datetime | None = None
     skills: tuple[str, ...] = ()
+    #: What the requirement extractor found, each tagged required or
+    #: preferred. Empty when the provider stated `skills` itself or the
+    #: extractor did not run.
+    requirements: tuple[PostingRequirement, ...] = ()
+    #: Which extractor (and vocabulary) produced `requirements`, so postings
+    #: read under an older one can be found and re-scored. `None` when no
+    #: extractor ran.
+    extractor_version: str | None = None
     raw: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("title", "company", "location", "description", mode="before")
@@ -1652,6 +1691,8 @@ __all__ = [
     "SearchProfile",
     "RawPosting",
     "ProviderFailure",
+    "RequirementLevel",
+    "PostingRequirement",
     "NormalizedPosting",
     "PersistedPosting",
     "strip_unsafe_chars",

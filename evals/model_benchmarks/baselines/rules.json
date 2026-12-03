@@ -30,10 +30,10 @@
       "task_planner": "rules"
     },
     "config_sha256": "afa267e893d0ade89043e04609ab729505cb751cba7079697bd27c001cc2b22e",
-    "dataset_sha256": "f72cab6e872e64a161ce0d7b62984dcaab155e736ad72865e31ac644a7a295dc",
-    "git_commit": "3ed805a",
-    "started_at": "2026-11-24T09:16:53+00:00",
-    "duration_s": 2.6
+    "dataset_sha256": "f7cafde630a5f0adc0fd2efebb2502a5d619d8113cc5b14920da5dfdf6fdd2e0",
+    "git_commit": "2d7f61c",
+    "started_at": "2026-12-03T05:35:37+00:00",
+    "duration_s": 2.58
   },
   "suites": {
     "routing": {
@@ -71,14 +71,14 @@
         "recommendation_accuracy": 1.0,
         "shortlist_precision": 1.0,
         "shortlist_recall": 1.0,
-        "job_match_precision_at_k": 0.8333,
+        "job_match_precision_at_k": 1.0,
         "k": 3,
-        "matches": 10,
-        "grounded_matches": 10,
+        "matches": 12,
+        "grounded_matches": 12,
         "pass_rate": 1.0
       },
       "counts": {
-        "pass": 20,
+        "pass": 22,
         "fail": 0,
         "error": 0,
         "skipped": 0,
@@ -2117,6 +2117,25 @@
     },
     {
       "suite": "job_matching",
+      "case_id": "sam/jd-wayne-board-data",
+      "status": "pass",
+      "expected": {
+        "recommendation_in": [
+          "SKIP",
+          "MAYBE"
+        ],
+        "relevant": false
+      },
+      "actual": {
+        "recommendation": "SKIP",
+        "score": 0.4236,
+        "filtered": false,
+        "shortlisted": false
+      },
+      "failures": []
+    },
+    {
+      "suite": "job_matching",
       "case_id": "riley/jd-northwind-backend",
       "status": "pass",
       "expected": {
@@ -2292,6 +2311,24 @@
       "actual": {
         "recommendation": "MAYBE",
         "score": 0.5812,
+        "filtered": false,
+        "shortlisted": true
+      },
+      "failures": []
+    },
+    {
+      "suite": "job_matching",
+      "case_id": "riley/jd-wayne-board-data",
+      "status": "pass",
+      "expected": {
+        "recommendation_in": [
+          "APPLY"
+        ],
+        "relevant": true
+      },
+      "actual": {
+        "recommendation": "APPLY",
+        "score": 0.77,
         "filtered": false,
         "shortlisted": true
       },
@@ -2591,6 +2628,7 @@
         ],
         "shortlist": [
           "Initech",
+          "Wayne Analytics",
           "Cyberdyne"
         ],
         "top_1": "Initech",
@@ -2892,6 +2930,22 @@
             "missing": []
           },
           {
+            "company": "Wayne Analytics",
+            "title": "Senior Data Engineer",
+            "score": 0.77,
+            "recommendation": "APPLY",
+            "matched": [
+              "spark",
+              "airflow",
+              "dbt",
+              "python",
+              "snowflake"
+            ],
+            "missing": [
+              "bigquery"
+            ]
+          },
+          {
             "company": "Cyberdyne",
             "title": "Senior Data Engineer, Streaming",
             "score": 0.5812,
@@ -2908,7 +2962,7 @@
         ]
       },
       "failures": [],
-      "fingerprint": "0cbd18ad9900103b2afa5ab9d839bd1684d96bd172a4c8a70f536846c3fcb5eb"
+      "fingerprint": "93e4d07154e22900eea01a45e820f3665f0e072cc935a0732a48e2d36c818643"
     },
     {
       "suite": "human_review",

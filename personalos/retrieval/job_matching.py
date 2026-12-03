@@ -53,6 +53,7 @@ from personalos.domain.job_search import (
     MissingRequirement,
     NormalizedPosting,
     Recommendation,
+    RequirementLevel,
     ScoredPosting,
     SearchProfile,
     SemanticAssessment,
@@ -60,6 +61,7 @@ from personalos.domain.job_search import (
     canonical_text,
     ground_assessment,
 )
+from personalos.domain.skills import contains_phrase, fold_text, mentions
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +158,10 @@ class ScoringConfig(BaseModel):
     #: Ceiling applied by a CAP effect. Below `apply_threshold`, so a capped
     #: posting can be MAYBE at best.
     capped_score: float = Field(default=0.5, ge=0.0, le=1.0)
+    #: How much a preferred requirement counts toward coverage, against 1.0
+    #: for a required one: missing a nice-to-have costs less than missing a
+    #: must-have.
+    preferred_requirement_weight: float = Field(default=0.5, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
     def _thresholds_are_ordered(self) -> "ScoringConfig":
@@ -196,11 +202,6 @@ class SemanticAssessor(Protocol):
 # --- Deterministic features --------------------------------------------------
 
 
-def _contains_phrase(haystack: str, phrase: str) -> bool:
-    """Whole-token containment over `canonical_text` strings."""
-    return bool(phrase) and f" {phrase} " in f" {haystack} "
-
-
 def infer_seniority(title: str) -> SeniorityLevel | None:
     """The level a posting title states, or `None` if it states none."""
     tokens = set(canonical_text(title).split())
@@ -214,7 +215,7 @@ def infer_employment_type(title: str) -> EmploymentType | None:
     """The engagement type a posting title states, or `None` if it states none."""
     text = canonical_text(title)
     for kind, phrases in _EMPLOYMENT_PHRASES:
-        if any(_contains_phrase(text, phrase) for phrase in phrases):
+        if any(contains_phrase(text, phrase) for phrase in phrases):
             return kind
     return None
 
@@ -243,7 +244,7 @@ def location_feature(
     fail = config.on_location_mismatch
     targets = [text for text in map(canonical_text, profile.target_locations) if text]
     location = canonical_text(posting.location or "")
-    remote = posting.remote or _contains_phrase(location, "remote")
+    remote = posting.remote or contains_phrase(location, "remote")
 
     if profile.remote_only and not remote:
         detail = "profile requires remote and the posting is not remote"
@@ -258,7 +259,7 @@ def location_feature(
             LOCATION, ConstraintStatus.UNKNOWN, detail, config
         )
     for target in targets:
-        if _contains_phrase(location, target) or _contains_phrase(target, location):
+        if contains_phrase(location, target) or contains_phrase(target, location):
             detail = f"'{posting.location}' is a target location"
             return 1.0, _result(LOCATION, ConstraintStatus.PASSED, detail, config)
     detail = f"'{posting.location}' is not a target location and the posting is not remote"
@@ -313,31 +314,66 @@ def employment_type_feature(
     )
 
 
+def requirement_levels(posting: NormalizedPosting) -> dict[str, RequirementLevel]:
+    """Whether each of `posting.skills` is required or preferred.
+
+    From the extracted `requirements` when there are any; a skill the provider
+    stated itself, with no section to say otherwise, is required.
+    """
+    levels = {item.skill: item.level for item in posting.requirements}
+    return {skill: levels.get(skill, RequirementLevel.REQUIRED) for skill in posting.skills}
+
+
 def requirement_coverage(
     posting: NormalizedPosting, evidence: Sequence[EvidenceRecord]
 ) -> tuple[list[tuple[str, EvidenceRecord]], list[str]]:
     """Split the posting's stated requirements by whether evidence mentions them.
 
-    Requirements are `posting.skills`, compared as whole canonical phrases
-    against each record's text. Returns `(covered, uncovered)`, each in the
-    posting's own order; a covered requirement comes with the first record
-    that mentions it.
+    Requirements are `posting.skills`, looked for as whole words in each
+    record's text, through the skills vocabulary's aliases: a "postgresql"
+    requirement is met by a record that says "Postgres". Returns
+    `(covered, uncovered)`, each in the posting's own order; a covered
+    requirement comes with the first record that mentions it.
     """
-    texts = [(record, canonical_text(record.text)) for record in evidence]
+    texts = [(record, fold_text(record.text)) for record in evidence]
     covered: list[tuple[str, EvidenceRecord]] = []
     uncovered: list[str] = []
     seen: set[str] = set()
     for skill in posting.skills:
-        phrase = canonical_text(skill)
+        phrase = fold_text(skill)
         if not phrase or phrase in seen:
             continue
         seen.add(phrase)
-        record = next((rec for rec, text in texts if _contains_phrase(text, phrase)), None)
+        record = next((rec for rec, text in texts if mentions(text, skill)), None)
         if record is None:
             uncovered.append(skill)
         else:
             covered.append((skill, record))
     return covered, uncovered
+
+
+def coverage_value(
+    posting: NormalizedPosting,
+    covered: Sequence[tuple[str, EvidenceRecord]],
+    uncovered: Sequence[str],
+    config: ScoringConfig,
+) -> float:
+    """The requirement coverage component: covered weight over stated weight.
+
+    A required skill weighs 1.0 and a preferred one
+    `config.preferred_requirement_weight`. A posting that states nothing is
+    `config.unknown_feature_value`: silence is not a gap.
+    """
+    levels = requirement_levels(posting)
+
+    def weight(skill: str) -> float:
+        if levels.get(skill) is RequirementLevel.PREFERRED:
+            return config.preferred_requirement_weight
+        return 1.0
+
+    earned = sum(weight(skill) for skill, _ in covered)
+    owed = earned + sum(weight(skill) for skill in uncovered)
+    return earned / owed if owed else config.unknown_feature_value
 
 
 def semantic_value(assessment: GroundedAssessment) -> float:
@@ -389,7 +425,7 @@ class HybridJobMatcher:
         employment, employment_check = employment_type_feature(posting, profile, config)
         covered, uncovered = requirement_coverage(posting, evidence)
         stated = len(covered) + len(uncovered)
-        coverage = len(covered) / stated if stated else config.unknown_feature_value
+        coverage = coverage_value(posting, covered, uncovered, config)
 
         grounded = await self._assess(posting, profile, evidence, covered, uncovered)
 
@@ -446,6 +482,13 @@ class HybridJobMatcher:
         )
         if stated:
             reasons.append(f"{len(covered)}/{stated} stated requirements found in evidence")
+            preferred = [
+                skill
+                for skill, level in requirement_levels(posting).items()
+                if level is RequirementLevel.PREFERRED
+            ]
+            if preferred:
+                reasons.append(f"preferred, not required: {', '.join(preferred)}")
 
         return JobMatch(
             dedupe_key=posting.dedupe_key,
@@ -507,6 +550,7 @@ class HybridJobMatcher:
         A failing assessor costs the posting its semantic nuance, not its
         place in the run: the deterministic overlap stands in, marked as such.
         """
+        levels = requirement_levels(posting)
         try:
             assessment = await self.assessor.assess(posting, profile, evidence)
         except Exception:
@@ -527,7 +571,15 @@ class HybridJobMatcher:
                     for skill, record in covered
                 ),
                 missing_requirements=tuple(
-                    MissingRequirement(requirement=skill, severity=GapSeverity.MAJOR)
+                    MissingRequirement(
+                        requirement=skill,
+                        # A missing nice-to-have is a minor gap, not a major one.
+                        severity=(
+                            GapSeverity.MINOR
+                            if levels.get(skill) is RequirementLevel.PREFERRED
+                            else GapSeverity.MAJOR
+                        ),
+                    )
                     for skill in uncovered
                 ),
                 risks=("semantic assessment unavailable; matches are keyword-level only",),
@@ -553,7 +605,9 @@ __all__ = [
     "location_feature",
     "level_feature",
     "employment_type_feature",
+    "requirement_levels",
     "requirement_coverage",
+    "coverage_value",
     "semantic_value",
     "HybridJobMatcher",
 ]

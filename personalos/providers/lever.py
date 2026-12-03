@@ -127,6 +127,7 @@ class LeverProvider:
             "url": job.get("hostedUrl"),
             "apply_url": text(job.get("applyUrl")),
             "description": _description(job),
+            "sections": _sections(job),
             "remote": workplace == "remote" or is_remote(location),
             "workplace_type": workplace,
             "employment_type": text(categories.get("commitment")),
@@ -145,6 +146,28 @@ def _url(site: str) -> str:
     if site.startswith(EU_PREFIX):
         return f"{EU_BASE_URL}/{site.removeprefix(EU_PREFIX)}"
     return f"{BASE_URL}/{site}"
+
+
+def _sections(job: Mapping[str, Any]) -> list[dict[str, str | None]]:
+    """The posting as Lever splits it: `(heading, text)` blocks, in page order.
+
+    Kept alongside the flattened `description` so requirement extraction can
+    take each list's own title as its heading ("Requirements", "Nice to
+    have") rather than re-discovering it in the flattened text.
+    """
+    blocks: list[dict[str, str | None]] = []
+    opening = html_to_text(text(job.get("description")) or "")
+    if opening:
+        blocks.append({"heading": None, "text": opening})
+    for section in items(job.get("lists")):
+        section = mapping(section)
+        body = html_to_text(f"<ul>{text(section.get('content')) or ''}</ul>")
+        if body:
+            blocks.append({"heading": html_to_text(text(section.get("text")) or ""), "text": body})
+    closing = html_to_text(text(job.get("additional")) or "")
+    if closing:
+        blocks.append({"heading": None, "text": closing})
+    return blocks
 
 
 def _description(job: Mapping[str, Any]) -> str:
