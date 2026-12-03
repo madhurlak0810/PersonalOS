@@ -12,6 +12,7 @@ import pytest
 
 from tests.architecture.boundaries import (
     APPROVAL_MINTING_MODULES,
+    COMPLIANCE_BANNED_IMPORTS,
     FORBIDDEN_IMPORTS,
     LAYERS,
     LAYERS_BY_NAME,
@@ -292,6 +293,48 @@ def test_only_the_policy_layer_can_mint_approvals():
 # ----------------------------------------------------------------------
 # Doc and spec must not drift apart.
 # ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "source_module,target_module",
+    [
+        # The layers the reasoning-layer rule never covered: an adapter or the
+        # composition root may not scrape, or read a source with no public API.
+        ("personalos.providers.board_probe", "bs4"),
+        ("personalos.providers.greenhouse", "playwright.async_api"),
+        ("personalos.bootstrap", "jobspy"),
+        ("apps.api.routes.boards", "linkedin_api"),
+        ("personalos.cli", "selenium.webdriver"),
+        ("personalos.persistence.job_boards", "indeed"),
+    ],
+)
+def test_checker_rejects_a_scraping_or_banned_source_import_anywhere(
+    source_module: str, target_module: str
+):
+    planted = Scan(
+        external=[
+            ImportEdge(
+                source_module=source_module,
+                target_module=target_module,
+                path=REPO_ROOT / "personalos" / "planted.py",
+                lineno=1,
+            )
+        ]
+    )
+    problems = violations(planted)
+    assert len(problems) == 1 and "may not be imported anywhere" in problems[0]
+
+
+def test_no_module_imports_a_scraper_or_a_banned_job_source(scan: Scan):
+    banned = [
+        str(edge)
+        for edge in scan.external
+        if any(
+            edge.target_module == name or edge.target_module.startswith(name + ".")
+            for name in COMPLIANCE_BANNED_IMPORTS
+        )
+    ]
+    assert not banned, f"banned imports: {banned}"
 
 
 def test_boundary_doc_exists():

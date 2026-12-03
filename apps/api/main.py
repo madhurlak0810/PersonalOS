@@ -189,6 +189,7 @@ def create_app() -> FastAPI:
         approvals,
         audit,
         auth,
+        boards,
         events,
         evidence,
         failures,
@@ -217,6 +218,7 @@ def create_app() -> FastAPI:
         (profiles.router, "profiles"),
         (evidence.router, "evidence"),
         (integrations.router, "integrations"),
+        (boards.router, "boards"),
     ):
         app.include_router(router, prefix="/v1", tags=[tag], dependencies=authenticated)
 

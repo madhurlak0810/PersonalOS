@@ -231,9 +231,21 @@ async def test_lever_reads_an_eu_site_from_the_eu_region():
     assert str(requests[0].url).startswith(f"{EU_BASE_URL}/globex?")
 
 
-def test_bootstrap_configures_every_board_that_is_set(monkeypatch):
-    from personalos import bootstrap
+def test_bootstrap_configures_every_board_that_is_set(monkeypatch, tmp_path):
+    """The board settings are a seed: imported into `job_boards`, then read back from it.
 
+    Workday is imported switched off until someone acknowledges its terms;
+    see tests/unit/test_job_boards.py.
+    """
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from personalos import bootstrap
+    from personalos.persistence.models import Base
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'boards.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
     monkeypatch.setattr(bootstrap.settings, "greenhouse_boards", {"acme": "Acme"})
     monkeypatch.setattr(bootstrap.settings, "lever_sites", {"acme": "Acme"})
     monkeypatch.setattr(bootstrap.settings, "ashby_boards", {})
@@ -241,10 +253,9 @@ def test_bootstrap_configures_every_board_that_is_set(monkeypatch):
         bootstrap.settings, "workday_sites", {"acme.wd5.myworkdayjobs.com/AcmeCareers": "Acme"}
     )
 
-    assert [p.name for p in bootstrap.configured_job_providers()] == [
+    assert [p.name for p in bootstrap.configured_job_providers(factory)] == [
         "greenhouse",
         "lever",
-        "workday",
     ]
 
 

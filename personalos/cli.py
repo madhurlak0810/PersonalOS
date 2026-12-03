@@ -14,6 +14,12 @@ configure_logging_from_settings()
 logger = logging.getLogger(__name__)
 
 
+def _job_board_providers():
+    from personalos.domain.job_boards import BoardProvider
+
+    return list(BoardProvider)
+
+
 @click.group()
 def cli():
     """PersonalOS CLI."""
@@ -611,6 +617,267 @@ def inbox_poll():
     poller = _profile_call(build_gmail_recruiter_inbox)
     result = asyncio.run(poller.poll())
     click.echo(json.dumps(dataclasses.asdict(result), indent=2))
+
+
+# --- Job boards ------------------------------------------------------------------
+#
+# The registry in `job_boards` (personalos.executor.job_boards), the same one
+# `/v1/boards` serves. `add` checks the token against the provider's public
+# API before storing it. The CLI reads the database directly, so it acts for
+# the install: it may change any board, including ones seeded from the
+# environment. `--actor` is who `add` records as having added a board.
+
+_board_providers = click.Choice([provider.value for provider in _job_board_providers()])
+
+
+def _board_registry():
+    from personalos.bootstrap import build_job_board_registry
+
+    return build_job_board_registry()
+
+
+def _board_row(board) -> str:
+    state = "on " if board.enabled else "off"
+    crawled = board.last_crawled_at.strftime("%Y-%m-%d %H:%M") if board.last_crawled_at else "never"
+    status = board.last_status.value if board.last_status else "-"
+    postings = "-" if board.posting_count is None else str(board.posting_count)
+    failures = f" ({board.consecutive_failures} failures)" if board.consecutive_failures else ""
+    return (
+        f"{board.id:>4}  {state}  {board.provider.value:<10}  {board.token:<40}  "
+        f"{board.company:<24}  {crawled:<16}  {status}{failures}  {postings}"
+    )
+
+
+@cli.group()
+def boards():
+    """The job boards searched for postings: add, list, enable, disable, remove, resolve."""
+
+
+@boards.command("list")
+@click.option("--provider", type=_board_providers, default=None, help="Only this provider.")
+@click.option("--enabled", "enabled_only", is_flag=True, help="Only enabled boards.")
+@click.option("--json", "as_json", is_flag=True, help="Print the API response body instead.")
+def boards_list(provider: str | None, enabled_only: bool, as_json: bool):
+    """List registered boards, with when each was last read and how that went."""
+    from apps.api.routes.boards import JobBoardsResponse
+
+    found = _board_registry().boards(provider=provider, enabled_only=enabled_only)
+    if as_json:
+        click.echo(JobBoardsResponse(boards=found).model_dump_json(indent=2))
+        return
+    if not found:
+        click.echo("no job boards registered; add one with `boards add` or `boards resolve`")
+        return
+    click.echo(
+        f"{'id':>4}  {'':3}  {'provider':<10}  {'token':<40}  {'company':<24}  "
+        f"{'last crawled':<16}  status  postings"
+    )
+    for board in found:
+        click.echo(_board_row(board))
+
+
+@boards.command("add")
+@click.argument("provider", type=_board_providers)
+@click.argument("token")
+@click.option("--company", default=None, help="Employer name (default: what the board reports).")
+@click.option(
+    "--crawl-interval",
+    "crawl_interval_seconds",
+    type=click.IntRange(min=900),
+    default=None,
+    help="Seconds between reads of this board (default: 6 hours).",
+)
+@click.option("--disabled", is_flag=True, help="Register it switched off.")
+@click.option(
+    "--acknowledge-terms",
+    is_flag=True,
+    help="Workday: I have checked this site's robots.txt and terms of use.",
+)
+@click.option("--actor", "actor_id", default=None, help="Who is adding it: API_ACTOR by default.")
+def boards_add(
+    provider: str,
+    token: str,
+    company: str | None,
+    crawl_interval_seconds: int | None,
+    disabled: bool,
+    acknowledge_terms: bool,
+    actor_id: str | None,
+):
+    """Check a board against its provider's public API, then register it.
+
+    TOKEN is the Greenhouse board token, the Lever site (`eu/<site>` for an
+    EU-hosted one), the Ashby board, or `<tenant>.wd<N>.myworkdayjobs.com/<site>`.
+    """
+    import asyncio
+
+    from pydantic import ValidationError
+
+    from personalos.domain.job_boards import JobBoardInput
+
+    fields = {
+        "provider": provider,
+        "token": token,
+        "company": company,
+        "enabled": not disabled,
+        "acknowledge_terms": acknowledge_terms,
+    }
+    if crawl_interval_seconds is not None:
+        fields["crawl_interval_seconds"] = crawl_interval_seconds
+    try:
+        board = JobBoardInput.model_validate(fields)
+    except ValidationError as exc:
+        raise click.ClickException(f"invalid board:\n{exc}") from exc
+    registry = _board_registry()
+    added = _profile_call(lambda: asyncio.run(registry.add(board, access=_cli_access(actor_id))))
+    click.echo(f"added board {added.id}: {added.provider.value} {added.token} ({added.company})")
+    click.echo("The worker searches it from its next start.")
+
+
+def _board_switch(board_id: int, enabled: bool, acknowledge_terms: bool = False):
+    from personalos.domain.ownership import SYSTEM_ACCESS
+
+    registry = _board_registry()
+    if enabled:
+        return _profile_call(
+            lambda: registry.enable(
+                board_id, access=SYSTEM_ACCESS, acknowledge_terms=acknowledge_terms
+            )
+        )
+    return _profile_call(lambda: registry.disable(board_id, access=SYSTEM_ACCESS))
+
+
+@boards.command("enable")
+@click.argument("board_id", type=click.IntRange(min=1))
+@click.option(
+    "--acknowledge-terms",
+    is_flag=True,
+    help="Workday: I have checked this site's robots.txt and terms of use.",
+)
+def boards_enable(board_id: int, acknowledge_terms: bool):
+    """Turn a board on (by id, from `boards list`)."""
+    board = _board_switch(board_id, True, acknowledge_terms)
+    click.echo(f"enabled board {board.id}: {board.provider.value} {board.token}")
+
+
+@boards.command("disable")
+@click.argument("board_id", type=click.IntRange(min=1))
+def boards_disable(board_id: int):
+    """Turn a board off; it stays registered, with its history."""
+    board = _board_switch(board_id, False)
+    click.echo(f"disabled board {board.id}: {board.provider.value} {board.token}")
+
+
+@boards.command("remove")
+@click.argument("board_id", type=click.IntRange(min=1))
+@click.option("--yes", is_flag=True, help="Do not ask for confirmation.")
+def boards_remove(board_id: int, yes: bool):
+    """Remove a board from the registry."""
+    from personalos.bootstrap import seed_board_names
+    from personalos.domain.ownership import SYSTEM_ACCESS
+
+    registry = _board_registry()
+    board = registry.store.get(board_id)
+    if board is None:
+        raise click.ClickException(f"job board {board_id} not found")
+    if not yes:
+        click.confirm(f"Remove {board.provider.value} board {board.token}?", abort=True)
+    removed = _profile_call(lambda: registry.remove(board_id, access=SYSTEM_ACCESS))
+    click.echo(f"removed board {removed.id}: {removed.provider.value} {removed.token}")
+    setting = seed_board_names().get((removed.provider, removed.token))
+    if setting:
+        click.echo(
+            f"It is still named in {setting}, so the next seed imports it again; "
+            f"remove it there, or use `boards disable` to keep it off.",
+            err=True,
+        )
+
+
+@boards.command("resolve")
+@click.argument("company")
+@click.option("--add", "add_confirmed", is_flag=True, help="Ask to add each board found.")
+@click.option("--actor", "actor_id", default=None, help="Who is adding: API_ACTOR by default.")
+@click.option("--json", "as_json", is_flag=True, help="Print the API response body instead.")
+def boards_resolve(company: str, add_confirmed: bool, actor_id: str | None, as_json: bool):
+    """Find COMPANY's boards by trying a few slugs against the four public APIs.
+
+    Nothing is added unless you confirm it (with --add). Workday candidates
+    are listed but never added from here: check the site's robots.txt and
+    terms, then `boards add workday <site> --acknowledge-terms`.
+    """
+    import asyncio
+
+    from apps.api.routes.boards import BoardCandidatesResponse
+
+    registry = _board_registry()
+    candidates = _profile_call(lambda: asyncio.run(registry.resolve(company)))
+    if as_json:
+        click.echo(
+            BoardCandidatesResponse(company=company, candidates=candidates).model_dump_json(
+                indent=2
+            )
+        )
+        return
+    if not candidates:
+        click.echo(f"no board found for '{company}' on Greenhouse, Lever, Ashby or Workday")
+        return
+    for candidate in candidates:
+        click.echo(_candidate_line(candidate))
+    if add_confirmed:
+        _add_confirmed_candidates(registry, candidates, company, actor_id)
+
+
+def _candidate_line(candidate) -> str:
+    details = []
+    if candidate.company_name:
+        details.append(candidate.company_name)
+    if candidate.posting_count is not None:
+        details.append(f"{candidate.posting_count} postings")
+    if candidate.registered:
+        details.append("already registered")
+    if candidate.requires_terms_acknowledgement:
+        details.append("needs --acknowledge-terms")
+    suffix = f"  ({', '.join(details)})" if details else ""
+    return f"{candidate.provider.value:<10}  {candidate.token}  {candidate.url}{suffix}"
+
+
+def _add_confirmed_candidates(registry, candidates, company: str, actor_id: str | None) -> None:
+    """Offer each new, non-Workday candidate; add the ones confirmed."""
+    import asyncio
+
+    from personalos.domain.job_boards import JobBoardInput
+
+    for candidate in candidates:
+        if candidate.registered or candidate.requires_terms_acknowledgement:
+            continue
+        if not click.confirm(f"Add {candidate.provider.value} board {candidate.token}?"):
+            continue
+        board = JobBoardInput(
+            provider=candidate.provider,
+            token=candidate.token,
+            company=candidate.company_name or company,
+        )
+        added = _profile_call(
+            lambda board=board: asyncio.run(registry.add(board, access=_cli_access(actor_id)))
+        )
+        click.echo(f"added board {added.id}")
+
+
+@boards.command("seed")
+def boards_seed():
+    """Import the boards named in GREENHOUSE_BOARDS, LEVER_SITES, ASHBY_BOARDS and WORKDAY_SITES.
+
+    Idempotent: a board already registered is left as it is. The worker runs
+    this whenever it builds its job providers. Workday sites are imported
+    disabled, until enabled with --acknowledge-terms.
+    """
+    from personalos.bootstrap import seed_job_boards
+
+    report = _profile_call(seed_job_boards)
+    for seed in report.created:
+        click.echo(f"imported {seed.provider.value} {seed.token}")
+    for entry, reason in report.skipped:
+        click.echo(f"skipped {entry}: {reason}", err=True)
+    click.echo(f"{len(report.created)} imported, {len(report.existing)} already registered")
 
 
 # --- Backups, retention and purges ---------------------------------------------

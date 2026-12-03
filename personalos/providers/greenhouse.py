@@ -14,8 +14,9 @@ from typing import Any
 
 import httpx
 
+from personalos.domain.job_boards import CrawlRecorder, CrawlStatus
 from personalos.domain.job_search import RawPosting, SearchProfile
-from personalos.providers.base import ProviderUnavailable
+from personalos.providers.base import ProviderUnavailable, record_crawl
 from personalos.providers.http import DEFAULT_TIMEOUT_SECONDS, ProviderHttp
 from personalos.providers.text import html_to_text, is_remote, items, mapping, matches, text
 
@@ -43,8 +44,12 @@ class GreenhouseProvider:
         client: httpx.AsyncClient | None = None,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         http: ProviderHttp | None = None,
+        recorder: CrawlRecorder | None = None,
     ):
-        """Take the boards to watch, and optionally a client or HTTP layer to reuse."""
+        """Take the boards to watch, and optionally a client or HTTP layer to reuse.
+
+        `recorder` is told how each board answered during a search.
+        """
         if not boards:
             raise ValueError("GreenhouseProvider requires at least one board token")
         bad = [token for token in boards if not _BOARD_TOKEN.match(token)]
@@ -52,6 +57,7 @@ class GreenhouseProvider:
             raise ValueError(f"invalid greenhouse board token(s): {', '.join(bad)}")
         self.boards = dict(boards)
         self.http = http or ProviderHttp(self.name, client=client, timeout=timeout)
+        self.recorder = recorder
 
     async def search(self, profile: SearchProfile) -> Sequence[RawPosting]:
         """Return postings on the configured boards that match the profile.
@@ -66,9 +72,17 @@ class GreenhouseProvider:
                 body = await self._get(f"{token}/jobs", params={"content": "true"})
             except ProviderUnavailable:
                 logger.warning("greenhouse board '%s' failed during search", token, exc_info=True)
+                record_crawl(self.recorder, self.name, token, CrawlStatus.FAILED)
                 failed.append(token)
                 continue
-            for job in items(mapping(body).get("jobs")):
+            jobs = items(mapping(body).get("jobs"))
+            if body is None:
+                record_crawl(self.recorder, self.name, token, CrawlStatus.NOT_FOUND)
+            else:
+                record_crawl(
+                    self.recorder, self.name, token, CrawlStatus.OK, posting_count=len(jobs)
+                )
+            for job in jobs:
                 payload = self._to_payload(mapping(job), token, company)
                 if matches(payload, profile):
                     postings.append(RawPosting(provider=self.name, payload=payload))
