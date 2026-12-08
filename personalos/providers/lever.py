@@ -17,11 +17,12 @@ from typing import Any
 
 import httpx
 
-from personalos.domain.discovery import BoardListing
+from personalos.domain.discovery import BoardListing, KnownPostings
 from personalos.domain.job_boards import CrawlRecorder, CrawlStatus
 from personalos.domain.job_search import RawPosting, SearchProfile
 from personalos.providers.base import ProviderUnavailable, record_crawl
 from personalos.providers.http import DEFAULT_TIMEOUT_SECONDS, ProviderHttp
+from personalos.providers.listing import inline_listing, not_modified_listing
 from personalos.providers.text import (
     epoch_ms_to_iso,
     html_to_text,
@@ -150,26 +151,36 @@ class LeverProvider:
         }
 
 
-async def list_board(http: ProviderHttp, site: str, company: str) -> BoardListing:
+async def list_board(
+    http: ProviderHttp, site: str, company: str, *, known: KnownPostings | None = None
+) -> BoardListing:
     """Every posting on one Lever site, unfiltered.
 
-    `NOT_FOUND` when Lever says there is no such site. Raises
+    One request, conditional on the site's validators when `known` has any.
+    With `known`, only postings whose entry changed are returned; every one
+    is listed. `NOT_FOUND` when Lever says there is no such site. Raises
     `ProviderUnavailable` when the site could not be read.
     """
     if not _SITE.match(site.removeprefix(EU_PREFIX)):
         raise ValueError(f"invalid lever site name: {site}")
-    body = await http.get_json(site_url(site), params={"mode": "json"})
-    if body is None:
-        return BoardListing(CrawlStatus.NOT_FOUND)
-    jobs = items(body)
-    postings = tuple(
-        RawPosting(
-            provider=LeverProvider.name,
-            payload=LeverProvider._to_payload(mapping(job), site, company),
-        )
-        for job in jobs
+    answer = await http.get_json_conditional(
+        site_url(site),
+        params={"mode": "json"},
+        etag=known.etag if known else None,
+        last_modified=known.last_modified if known else None,
     )
-    return BoardListing(CrawlStatus.OK, postings, posting_count=len(jobs))
+    if answer.not_modified and known is not None:
+        return not_modified_listing(known, answer.etag, answer.last_modified)
+    if answer.body is None:
+        return BoardListing(CrawlStatus.NOT_FOUND)
+    return inline_listing(
+        LeverProvider.name,
+        (mapping(job) for job in items(answer.body)),
+        lambda job: LeverProvider._to_payload(job, site, company),
+        known=known,
+        etag=answer.etag,
+        last_modified=answer.last_modified,
+    )
 
 
 def site_url(site: str) -> str:

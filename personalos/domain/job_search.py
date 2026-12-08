@@ -139,6 +139,42 @@ def canonical_company(name: str) -> str:
     return " ".join(words)
 
 
+#: Width of `job_postings.dedupe_key` and `job_postings.cross_post_key`.
+POSTING_KEY_LENGTH = 150
+
+
+def posting_identity_key(source: str, board: str | None, source_job_id: str) -> str:
+    """The catalog identity of one posting: `(provider, board, source_job_id)`.
+
+    The same posting is the same row however its text changes: an employer
+    fixing a typo bumps the row's content version instead of minting a new
+    row. Readable when it fits `job_postings.dedupe_key`; otherwise the
+    provider followed by a digest of the rest, so it always fits and is
+    always the same for the same three parts.
+    """
+    readable = f"id|{source}|{board or ''}|{source_job_id}"
+    if len(readable) <= POSTING_KEY_LENGTH:
+        return readable
+    digest = hashlib.sha256(f"{board or ''}|{source_job_id}".encode()).hexdigest()
+    return f"id|{source[:POSTING_KEY_LENGTH - 68]}|#{digest}"
+
+
+def cross_post_key(company: str, title: str, location: str | None) -> str:
+    """The fuzzy "probably the same role" key: employer, title and location, folded.
+
+    Two boards listing one opening (an employer on Greenhouse and on its own
+    Workday site) carry different ids and often different text, so they are
+    two catalog rows. Rows sharing this key are *linked* as likely
+    cross-posts -- never merged, since a key this loose also matches two real
+    openings with the same title in the same office.
+    """
+    folded = "|".join(
+        (canonical_company(company), canonical_text(title), canonical_text(location or ""))
+    )
+    digest = hashlib.sha256(folded.encode()).hexdigest()[:32]
+    return f"{folded[:POSTING_KEY_LENGTH - 34]}|{digest}"
+
+
 # --- Search profile ----------------------------------------------------------
 
 
@@ -301,6 +337,10 @@ class NormalizedPosting(_Value):
 
     source: str
     source_job_id: str | None = None
+    #: The board the posting was listed on (a Greenhouse board token, a Lever
+    #: site, a Workday `<host>/<site>`), when the provider said. Part of the
+    #: posting's catalog identity (`posting_key`).
+    board: str | None = None
     title: str
     company: str
     location: str | None = None
@@ -353,17 +393,59 @@ class NormalizedPosting(_Value):
         digest = _canonical_hash([company, title, self.description_hash])
         return f"{f'{company}|{title}'[:_DEDUPE_PREFIX_LENGTH]}|{digest}"
 
+    @property
+    def posting_key(self) -> str:
+        """The catalog row this posting is: `(source, board, source_job_id)`.
+
+        Stored in `job_postings.dedupe_key`. A posting without a provider id
+        (a referral typed in by hand) has no stable identity but its content,
+        so it falls back to `dedupe_key`.
+        """
+        if self.source_job_id is None or not self.source_job_id.strip():
+            return self.dedupe_key
+        return posting_identity_key(self.source, self.board, self.source_job_id)
+
+    @property
+    def content_hash(self) -> str:
+        """Digest of everything a reader of the posting sees, for its content version.
+
+        A change here is a `posting.changed`; a re-listing with the same
+        content is not, however the provider's own `updated_at` moved.
+        """
+        return _canonical_hash(
+            [
+                canonical_text(self.title),
+                canonical_text(self.location or ""),
+                self.description_hash,
+                self.salary_min,
+                self.salary_max,
+                self.remote,
+                self.url,
+            ]
+        )
+
+    @property
+    def cross_post_key(self) -> str:
+        """`cross_post_key` of this posting: likely the same role, on any board."""
+        return cross_post_key(self.company, self.title, self.location)
+
 
 class PersistedPosting(_Value):
     """The `job_postings` row a discovered posting resolved to.
 
     `created` is False when the row already existed -- the posting was stored
-    by an earlier run, or by another provider earlier in this one.
+    by an earlier run, or by another provider earlier in this one. `changed`
+    is True when it existed and this posting's content differed, so the row
+    took the new content and a new content version. `reopened` is True when
+    it was closed and a crawl listed it again.
     """
 
     job_posting_id: UUID
     dedupe_key: str
     created: bool
+    changed: bool = False
+    content_version: int = 1
+    reopened: bool = False
 
 
 # --- Scoring and evidence ----------------------------------------------------
@@ -1698,6 +1780,9 @@ __all__ = [
     "strip_unsafe_chars",
     "canonical_text",
     "canonical_company",
+    "cross_post_key",
+    "posting_identity_key",
+    "POSTING_KEY_LENGTH",
     "FilterRejection",
     "EvidenceRecord",
     "Recommendation",

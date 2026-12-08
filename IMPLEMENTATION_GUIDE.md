@@ -1004,6 +1004,36 @@ mid-way is replayed once its lease (`DISCOVERY_LEASE_SECONDS`) lapses, onto
 the same catalog rows. Discovery writes postings and board state only; it
 never proposes or runs an action. Tests: `tests/unit/test_discovery.py`.
 
+**Incremental fetch and the posting lifecycle.** A crawl reads only what
+changed. Each board has a seen-set (`KnownPostings`: every listed posting's
+`source_job_id` to its version -- Greenhouse's `updated_at`, else a digest of
+its list entry -- and content hash, plus the list's `ETag` / `Last-Modified`),
+kept in Redis under `{personalos:discovery}:seen:<board>` and mirrored on the
+rows (`job_postings.source_version`, `.content_hash`; `job_boards.etag`,
+`.last_modified`), which rebuild it when Redis has none. The list request is
+conditional; Greenhouse lists without `content=true` and fetches only new or
+changed ids, Workday fetches details only for new or changed search entries,
+and Lever and Ashby (whose lists carry the text) skip re-normalizing what did
+not change. A second crawl of an unchanged board is one list request.
+
+A posting's identity is `(provider, board, source_job_id)`, kept in the
+unique `job_postings.dedupe_key`: an edited description updates the row and
+bumps `content_version` instead of minting a row. The same role on two
+boards is two rows sharing `cross_post_key` (employer, title, location,
+folded) -- linked, not merged. After each *successful* crawl the catalog
+reconciles the listing: listed postings get `last_seen_at` (and are reopened
+if closed); an open posting missing from two successful crawls in a row gets
+`closed_at` (one missing listing can be a blip; a failed crawl closes
+nothing). A Workday site is read through capped searches, so absence from it
+proves nothing: known postings its searches miss are re-checked one by one
+(`get_job`'s detail request) and only those found taken down count as
+missing. Each change stages `posting.discovered`, `posting.changed`,
+`posting.closed` or `posting.reopened` through `stage_event`, in the
+transaction that writes the row. Closed postings stop showing up in Job
+Search runs, and retention purges those closed more than
+`RETENTION_CLOSED_POSTINGS_DAYS` ago that no application points to. Tests:
+`tests/unit/test_posting_lifecycle.py`.
+
 The graph has a recruiter-response branch off the end (`handle_recruiter_response` ->
 `create_follow_up_checkpoint`), which loops an owed reply back through the same
 approval sequence. Recruiter handling and follow-up checkpoints live here

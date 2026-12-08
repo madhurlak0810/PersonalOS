@@ -344,12 +344,16 @@ class SqlJobBoardStore:
         *,
         now: datetime,
         posting_count: int | None = None,
+        etag: str | None = None,
+        last_modified: str | None = None,
     ) -> None:
         """Write how a crawl went and release its claim.
 
-        `OK` resets `consecutive_failures` and stores `posting_count` when
-        the provider gave one; anything else counts one more failure, which
-        backs the board off (`effective_interval_seconds`).
+        `OK` resets `consecutive_failures`, stores `posting_count` when the
+        provider gave one, and stores the list's validators (`etag`,
+        `last_modified`: the Postgres mirror of the seen-set's, sent back on
+        the next crawl); anything else counts one more failure, which backs
+        the board off (`effective_interval_seconds`) and keeps the validators.
         """
         session = self.session_factory()
         try:
@@ -362,6 +366,8 @@ class SqlJobBoardStore:
                 row.consecutive_failures = 0
                 if posting_count is not None:
                     row.posting_count = posting_count
+                row.etag = etag[:255] if etag else None
+                row.last_modified = last_modified[:255] if last_modified else None
             else:
                 row.consecutive_failures = (row.consecutive_failures or 0) + 1
             row.crawl_started_at = None

@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from personalos.domain.discovery import BoardListing
+from personalos.domain.discovery import BoardListing, KnownPostings, version_of
 from personalos.domain.job_boards import CrawlRecorder, CrawlStatus
 from personalos.domain.job_search import RawPosting, SearchProfile
 from personalos.providers.base import ProviderUnavailable, record_crawl
@@ -124,26 +124,137 @@ class GreenhouseProvider:
         }
 
 
-async def list_board(http: ProviderHttp, token: str, company: str) -> BoardListing:
-    """Every posting on one board, unfiltered, with its content.
+#: Most postings one incremental crawl fetches one by one. When more than this
+#: are new or changed (a board's first crawl after a big edit), one list
+#: request with every posting's content is cheaper for the board than many.
+DEFAULT_MAX_DETAILS = 25
+
+
+async def list_board(
+    http: ProviderHttp,
+    token: str,
+    company: str,
+    *,
+    known: KnownPostings | None = None,
+    max_details: int = DEFAULT_MAX_DETAILS,
+) -> BoardListing:
+    """Every posting on one board, unfiltered.
+
+    Without a seen-set (`known`, or one that knows no posting) this is one
+    request for every posting with its content. With one it is incremental:
+    the list without content, conditional on the board's validators, then
+    one request per posting whose `updated_at` is new or moved -- so a board
+    that did not change costs one request and no detail request. More than
+    `max_details` changes fall back to the one request with content.
 
     `NOT_FOUND` when Greenhouse says there is no such board. Raises
     `ProviderUnavailable` when the board could not be read.
     """
     if not _BOARD_TOKEN.match(token):
         raise ValueError(f"invalid greenhouse board token: {token}")
-    body = await http.get_json(f"{BASE_URL}/{token}/jobs", params={"content": "true"})
+    url = f"{BASE_URL}/{token}/jobs"
+    if known is None or not known.seen:
+        answer = await http.get_json_conditional(url, params={"content": "true"})
+        return _full_listing(answer.body, token, company, answer.etag, answer.last_modified)
+
+    answer = await http.get_json_conditional(
+        url, etag=known.etag, last_modified=known.last_modified
+    )
+    if answer.not_modified:
+        return BoardListing(
+            CrawlStatus.OK,
+            not_modified=True,
+            etag=answer.etag or known.etag,
+            last_modified=answer.last_modified or known.last_modified,
+        )
+    if answer.body is None:
+        return BoardListing(CrawlStatus.NOT_FOUND)
+    jobs = [mapping(job) for job in items(mapping(answer.body).get("jobs"))]
+    listed: dict[str, str | None] = {
+        f"{token}:{job.get('id')}": _version(job) for job in jobs if job.get("id") is not None
+    }
+    stale = [job for job in jobs if known.version(f"{token}:{job.get('id')}") != _version(job)]
+    if len(stale) > max_details:
+        full = await http.get_json_conditional(url, params={"content": "true"})
+        return _full_listing(
+            full.body, token, company, answer.etag, answer.last_modified, known=known
+        )
+
+    postings: list[RawPosting] = []
+    for job in stale:
+        source_job_id = f"{token}:{job.get('id')}"
+        try:
+            detail = await http.get_json(f"{url}/{job.get('id')}")
+        except ProviderUnavailable:
+            logger.warning("greenhouse posting '%s' failed to load", source_job_id)
+            listed[source_job_id] = None  # seen, but fetched again next time
+            continue
+        if not isinstance(detail, Mapping):
+            # Taken down between the list and the detail: not listed after all.
+            listed.pop(source_job_id, None)
+            continue
+        postings.append(
+            RawPosting(
+                provider=GreenhouseProvider.name,
+                payload=GreenhouseProvider._to_payload(detail, token, company),
+            )
+        )
+    return BoardListing(
+        CrawlStatus.OK,
+        tuple(postings),
+        posting_count=len(jobs),
+        listed=listed,
+        etag=answer.etag,
+        last_modified=answer.last_modified,
+    )
+
+
+def _full_listing(
+    body: Any,
+    token: str,
+    company: str,
+    etag: str | None,
+    last_modified: str | None,
+    *,
+    known: KnownPostings | None = None,
+) -> BoardListing:
+    """A listing from one request with every posting's content.
+
+    With `known`, only the postings whose version moved are returned for
+    normalizing; every one is listed either way.
+    """
     if body is None:
         return BoardListing(CrawlStatus.NOT_FOUND)
-    jobs = items(mapping(body).get("jobs"))
-    postings = tuple(
-        RawPosting(
-            provider=GreenhouseProvider.name,
-            payload=GreenhouseProvider._to_payload(mapping(job), token, company),
+    jobs = [mapping(job) for job in items(mapping(body).get("jobs"))]
+    listed: dict[str, str | None] = {}
+    postings: list[RawPosting] = []
+    for job in jobs:
+        source_job_id = f"{token}:{job.get('id')}"
+        listed[source_job_id] = _version(job)
+        if known is not None and known.version(source_job_id) == listed[source_job_id]:
+            continue
+        postings.append(
+            RawPosting(
+                provider=GreenhouseProvider.name,
+                payload=GreenhouseProvider._to_payload(job, token, company),
+            )
         )
-        for job in jobs
+    return BoardListing(
+        CrawlStatus.OK,
+        tuple(postings),
+        posting_count=len(jobs),
+        listed=listed,
+        etag=etag,
+        last_modified=last_modified,
     )
-    return BoardListing(CrawlStatus.OK, postings, posting_count=len(jobs))
+
+
+def _version(job: Mapping[str, Any]) -> str:
+    """A job's version: its `updated_at`, else a digest of its list entry without content."""
+    updated = text(job.get("updated_at"))
+    if updated:
+        return updated
+    return version_of({key: value for key, value in job.items() if key != "content"})
 
 
 __all__ = ["GreenhouseProvider", "html_to_text", "list_board", "BASE_URL"]

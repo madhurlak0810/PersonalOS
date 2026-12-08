@@ -764,12 +764,12 @@ class ApprovalModel(Base):
             "workflow_step_id": str(self.workflow_step_id) if self.workflow_step_id else None,
             "action_hash": self.action_hash,
             "status": self.status,
-            "requested_by_user_id": str(self.requested_by_user_id)
-            if self.requested_by_user_id
-            else None,
-            "approved_by_user_id": str(self.approved_by_user_id)
-            if self.approved_by_user_id
-            else None,
+            "requested_by_user_id": (
+                str(self.requested_by_user_id) if self.requested_by_user_id else None
+            ),
+            "approved_by_user_id": (
+                str(self.approved_by_user_id) if self.approved_by_user_id else None
+            ),
             "decided_by": self.decided_by,
             "note": self.note,
             "decided_at": self.decided_at.isoformat() if self.decided_at else None,
@@ -797,10 +797,21 @@ class ApprovalModel(Base):
 class JobPostingModel(Base):
     """ORM model for one job posting discovered from a source (board, referral, etc.).
 
-    `description_hash` and `normalized_json` are the dedupe inputs;
-    `dedupe_key` is derived from the posting's normalized content (not
-    `source` + `source_job_id`), so the same role scraped from two different
-    boards still collapses onto one row rather than creating a duplicate.
+    **Identity** is `(source, board, source_job_id)`, held in `dedupe_key`
+    (`NormalizedPosting.posting_key`) and unique there: the same posting is
+    the same row however its text changes. A content change updates the row
+    and bumps `content_version` (`content_hash` says which content it is).
+    A posting with no provider id falls back to a content-derived key.
+
+    **Cross-posts** -- the same role on two boards, with two ids -- are two
+    rows sharing `cross_post_key` (employer, title, location, folded): linked
+    as "probably the same role", never merged.
+
+    **Lifecycle**: `last_seen_at` is the last crawl that listed it;
+    `missed_crawls` counts the successful crawls of its board in a row that
+    did not; at `CLOSE_AFTER_MISSED_CRAWLS` it gets `closed_at`, and listing
+    it again clears it. Retention purges closed postings no application
+    references (`RetentionClass.CLOSED_POSTINGS`).
     """
 
     __tablename__ = "job_postings"
@@ -822,6 +833,23 @@ class JobPostingModel(Base):
     #: Search run reads the postings seen within its window
     #: (`personalos.persistence.job_postings.SqlPostingStore`).
     last_seen_at = Column(DateTime, nullable=True)
+    #: The board the posting is listed on, within `source`.
+    board = Column(String(255), nullable=True)
+    #: `NormalizedPosting.content_hash` of the stored content; `NULL` for a
+    #: row stored before content versions, adopted silently on its next crawl.
+    content_hash = Column(String(64), nullable=True)
+    #: 1 for the content first stored, +1 for each change.
+    content_version = Column(Integer, nullable=False, default=1)
+    #: The provider's change marker for the posting as last listed (its
+    #: `updated_at`, or a digest of its list entry): the Postgres mirror of
+    #: the crawl's seen-set.
+    source_version = Column(String(255), nullable=True)
+    #: Successful crawls of its board in a row that did not list it.
+    missed_crawls = Column(Integer, nullable=False, default=0)
+    #: When it was found closed; `NULL` while open.
+    closed_at = Column(DateTime, nullable=True)
+    #: `NormalizedPosting.cross_post_key`: rows sharing it are likely the same role.
+    cross_post_key = Column(String(150), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
@@ -830,6 +858,9 @@ class JobPostingModel(Base):
         Index("ix_job_postings_source", "source"),
         Index("ix_job_postings_company", "company"),
         Index("ix_job_postings_last_seen_at", "last_seen_at"),
+        Index("ix_job_postings_source_board", "source", "board"),
+        Index("ix_job_postings_cross_post_key", "cross_post_key"),
+        Index("ix_job_postings_closed_at", "closed_at"),
     )
 
     def to_dict(self) -> dict:
@@ -848,6 +879,11 @@ class JobPostingModel(Base):
             "dedupe_key": self.dedupe_key,
             "posted_at": self.posted_at.isoformat() if self.posted_at else None,
             "discovered_at": self.discovered_at.isoformat(),
+            "board": self.board,
+            "content_version": self.content_version,
+            "last_seen_at": self.last_seen_at.isoformat() if self.last_seen_at else None,
+            "closed_at": self.closed_at.isoformat() if self.closed_at else None,
+            "cross_post_key": self.cross_post_key,
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
         }
@@ -953,9 +989,9 @@ class ApplicationModel(Base):
             "id": str(self.id),
             "job_posting_id": str(self.job_posting_id),
             "user_id": str(self.user_id),
-            "candidate_profile_id": str(self.candidate_profile_id)
-            if self.candidate_profile_id
-            else None,
+            "candidate_profile_id": (
+                str(self.candidate_profile_id) if self.candidate_profile_id else None
+            ),
             "status": self.status,
             "resume_status": self.resume_status,
             "resume_doc_id": self.resume_doc_id,
@@ -1466,7 +1502,11 @@ class JobBoardModel(Base):
     last_status = Column(String(16), nullable=True)
     consecutive_failures = Column(Integer, nullable=False, default=0)
     posting_count = Column(Integer, nullable=True)
+    #: The validators the board's list last answered with, sent back as
+    #: `If-None-Match` / `If-Modified-Since` (the Postgres mirror of the
+    #: crawl's seen-set; `personalos.domain.discovery.KnownPostings`).
     etag = Column(String(255), nullable=True)
+    last_modified = Column(String(255), nullable=True)
     #: When the crawl now reading this board claimed it; cleared when it
     #: finishes. A claim older than the crawl lease is abandoned (its worker
     #: died) and may be taken over (`SqlJobBoardStore.claim_crawl`).

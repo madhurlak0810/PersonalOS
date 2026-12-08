@@ -32,6 +32,7 @@ import logging
 import random
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
@@ -56,6 +57,22 @@ USER_AGENT = "PersonalOS-job-discovery/1.0 (read-only)"
 _RETRYABLE_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 
 Sleep = Callable[[float], Awaitable[None]]
+
+
+@dataclass(frozen=True)
+class ConditionalBody:
+    """The answer to a conditional GET (`ProviderHttp.get_json_conditional`).
+
+    `not_modified` is a `304`: nothing changed since the validators sent, and
+    `body` is `None`. Otherwise `body` is the parsed JSON (`None` on a 404),
+    and `etag` / `last_modified` are the validators to send next time, when
+    the provider gave any.
+    """
+
+    body: Any = None
+    not_modified: bool = False
+    etag: str | None = None
+    last_modified: str | None = None
 
 
 class RateLimiter:
@@ -134,7 +151,28 @@ class ProviderHttp:
 
     async def get_json(self, url: str, params: Mapping[str, str] | None = None) -> Any:
         """GET `url`, returning parsed JSON, or `None` on a 404."""
-        return await self._request("GET", url, params=params)
+        return (await self._request("GET", url, params=params)).body
+
+    async def get_json_conditional(
+        self,
+        url: str,
+        params: Mapping[str, str] | None = None,
+        *,
+        etag: str | None = None,
+        last_modified: str | None = None,
+    ) -> ConditionalBody:
+        """GET `url` with `If-None-Match` / `If-Modified-Since` when there are validators.
+
+        A board that honours them answers `304` when nothing changed, which
+        costs it (and the crawl) no body; one that ignores them answers as a
+        plain GET would.
+        """
+        headers: dict[str, str] = {}
+        if etag:
+            headers["If-None-Match"] = etag
+        if last_modified:
+            headers["If-Modified-Since"] = last_modified
+        return await self._request("GET", url, params=params, extra_headers=headers)
 
     async def query_json(self, url: str, body: Mapping[str, Any]) -> Any:
         """POST a search query as JSON, returning parsed JSON, or `None` on a 404.
@@ -142,23 +180,40 @@ class ProviderHttp:
         For boards whose *read* API takes its criteria as a body. Nothing an
         adapter sends this way may create or change anything upstream.
         """
-        return await self._request("POST", url, json=dict(body))
+        return (await self._request("POST", url, json=dict(body))).body
 
-    async def _request(self, method: str, url: str, **kwargs: Any) -> Any:
+    async def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        extra_headers: Mapping[str, str] | None = None,
+        **kwargs: Any,
+    ) -> ConditionalBody:
         attempt = 0
         host = (urlsplit(url).hostname or "").lower()
         while True:
             attempt += 1
             await self._pace(host)
             try:
-                response = await self._send(method, url, **kwargs)
+                response = await self._send(method, url, extra_headers=extra_headers, **kwargs)
             except httpx.TransportError as exc:
                 failure = ProviderUnavailable(f"{self.provider} request to {url} failed: {exc}")
             else:
                 if response.status_code == 404:
-                    return None
+                    return ConditionalBody()
+                if response.status_code == 304 and extra_headers:
+                    return ConditionalBody(
+                        not_modified=True,
+                        etag=_header(response, "ETag"),
+                        last_modified=_header(response, "Last-Modified"),
+                    )
                 if response.is_success:
-                    return self._json(response, url)
+                    return ConditionalBody(
+                        body=self._json(response, url),
+                        etag=_header(response, "ETag"),
+                        last_modified=_header(response, "Last-Modified"),
+                    )
                 failure = await self._retryable_failure(response, url, host)
 
             if not self.retry_policy.allows_retry(attempt):
@@ -218,12 +273,25 @@ class ProviderHttp:
                 raise failure
         return failure
 
-    async def _send(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
-        headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+    async def _send(
+        self,
+        method: str,
+        url: str,
+        *,
+        extra_headers: Mapping[str, str] | None = None,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        headers = {"Accept": "application/json", "User-Agent": USER_AGENT, **(extra_headers or {})}
         if self._client is not None:
             return await self._client.request(method, url, headers=headers, **kwargs)
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             return await client.request(method, url, headers=headers, **kwargs)
+
+
+def _header(response: httpx.Response, name: str) -> str | None:
+    """A validator header, if present and of a sane length (`job_boards` stores 255)."""
+    value = (response.headers.get(name) or "").strip()
+    return value if value and len(value) <= 255 else None
 
 
 def parse_retry_after(value: str | None, now: datetime) -> float | None:
@@ -249,6 +317,7 @@ def parse_retry_after(value: str | None, now: datetime) -> float | None:
 
 
 __all__ = [
+    "ConditionalBody",
     "DEFAULT_MAX_RETRY_AFTER_SECONDS",
     "DEFAULT_MIN_INTERVAL_SECONDS",
     "ProviderHttp",

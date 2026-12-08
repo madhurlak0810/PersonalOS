@@ -206,9 +206,9 @@ class Boards:
         for host, starts in self.starts.items():
             ordered = sorted(starts)
             gaps = [later - earlier for earlier, later in zip(ordered, ordered[1:], strict=False)]
-            assert min(gaps, default=interval) >= interval - PACE_SLACK, (
-                f"{host} was asked {min(gaps):.4f}s apart; its pace is {interval}s"
-            )
+            assert (
+                min(gaps, default=interval) >= interval - PACE_SLACK
+            ), f"{host} was asked {min(gaps):.4f}s apart; its pace is {interval}s"
 
 
 _ROTATION = (BoardProvider.GREENHOUSE, BoardProvider.LEVER, BoardProvider.ASHBY)
@@ -399,7 +399,9 @@ async def test_a_crawl_that_dies_before_recording_replays_without_duplicate_post
     await replay.sweep.sweep()
     (outcome,) = await replay.loop.run_until_idle()
 
-    assert (outcome.outcome, outcome.postings, outcome.created) == (CRAWLED, 3, 0)
+    # The postings were already written: the replay lists them, fetches and
+    # writes nothing, and creates no row.
+    assert (outcome.outcome, outcome.listed, outcome.created) == (CRAWLED, 3, 0)
     assert count(factory, JobPostingModel) == 3
     recorded = replay.store.get(board.id)
     assert recorded.last_status is CrawlStatus.OK and recorded.last_crawled_at == clock.now
@@ -434,10 +436,10 @@ class FailingFor:
         self.inner = inner
         self.failing = failing
 
-    async def list_board(self, board: JobBoard, *, queries=()) -> BoardListing:
+    async def list_board(self, board: JobBoard, *, queries=(), known=None) -> BoardListing:
         if board.id in self.failing:
             raise ProviderUnavailable(f"{board.token} answered HTTP 503")
-        return await self.inner.list_board(board, queries=queries)
+        return await self.inner.list_board(board, queries=queries, known=known)
 
 
 async def test_a_failing_board_counts_failures_and_backs_off_without_blocking_the_others(
@@ -657,7 +659,7 @@ async def test_the_store_returns_recent_postings_that_fit_the_profile(factory):
     normalizer = DictPostingNormalizer()
 
     def posting(title: str, description: str, company: str):
-        raw = fakes.raw_posting(title=title, description=description, company=company)
+        raw = fakes.raw_posting(id=company, title=title, description=description, company=company)
         return normalizer.normalize(raw)
 
     await catalog.observe(
@@ -767,10 +769,14 @@ async def test_crawling_writes_postings_and_board_state_and_nothing_that_acts(fa
         ApprovalModel,
         ApplicationModel,
         ToolExecutionModel,
-        OutboxEventModel,
         WorkflowModel,
     ):
         assert count(factory, model) == 0, model.__tablename__
+    # The only events are the catalog's own news: one per posting discovered.
+    session = factory()
+    types = [event_type for (event_type,) in session.query(OutboxEventModel.type)]
+    session.close()
+    assert types == ["posting.discovered"] * 12
 
 
 _DISCOVERY_MODULES = (

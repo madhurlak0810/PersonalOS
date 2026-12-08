@@ -273,7 +273,18 @@ the effect.
 board locks and per-host token buckets on the same broker, under its own
 prefix, `{personalos:discovery}` (`apps/worker/discovery_state.py`). None of
 it is durable state: Postgres decides what is due and who holds a board, so
-flushing those keys costs one re-queue on the next sweep.
+flushing those keys costs one re-queue on the next sweep. Each board's
+seen-set (`:seen:<board>`, `:validators:<board>`) lives there too, and is
+mirrored on the `job_postings` and `job_boards` rows: flushing it costs one
+crawl that reads the mirror from Postgres instead.
+
+**Posting events.** The job catalog stages `posting.discovered`,
+`posting.changed`, `posting.closed` and `posting.reopened`
+(`personalos.domain.discovery.PostingEventType`) through `stage_event`, in the
+transaction that writes the posting, with `subject_ref`
+`job_posting:<uuid>` and a payload of ids, identity, content version and
+cross-post key. They are relayed like every other outbox row; a consumer
+subscribes by type.
 
 **Cutting over.** Events still `pending` in the outbox when you switch to
 Redis are relayed, not lost. Switching back is safe once the broker's backlog

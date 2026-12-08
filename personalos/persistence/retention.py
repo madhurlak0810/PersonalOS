@@ -10,8 +10,8 @@ What no rule touches (`personalos.domain.retention.PROTECTED_TABLES`): the
 audit trail -- `audit_events`, `policy_decisions`, `approvals`,
 `tool_executions`. What no rule removes: an application, its lifecycle events,
 the newest version of any draft, a draft an action referenced, any draft of
-an application that was submitted, a recruiter reply, and evidence any
-remaining artifact version cites.
+an application that was submitted, a recruiter reply, evidence any
+remaining artifact version cites, and a job posting any application points to.
 
 Portable SQL through the ORM, with the few JSON checks done in Python, so the
 same rules run on PostgreSQL and on the SQLite the unit tests use. The volumes
@@ -57,6 +57,8 @@ from personalos.persistence.models import (
     CommunicationEventModel,
     EventLogModel,
     EvidenceChunkModel,
+    JobPostingEmbeddingModel,
+    JobPostingModel,
     MessageEmbeddingModel,
     ToolExecutionModel,
     WorkflowRunModel,
@@ -121,6 +123,7 @@ class RetentionSweeper:
             RetentionClass.EMAIL_CONTENT: self._email_content,
             RetentionClass.DRAFTS: self._drafts,
             RetentionClass.RETIRED_EVIDENCE: self._retired_evidence,
+            RetentionClass.CLOSED_POSTINGS: self._closed_postings,
         }
         for retention_class in RETENTION_ORDER:
             cutoff = self.policy.cutoff(retention_class, now)
@@ -310,6 +313,31 @@ class RetentionSweeper:
             "evidence_chunks": delete_ids(
                 session, EvidenceChunkModel, EvidenceChunkModel.id, expired
             )
+        }
+
+    def _closed_postings(self, session: Session, cutoff: datetime, now: datetime) -> dict:
+        """Postings closed before `cutoff` that no application references, with their vectors.
+
+        The reference check is in the query itself, so an application created
+        against a posting while this pass runs keeps it: the row is no longer
+        selected, or (on the delete racing an insert) the foreign key refuses
+        the delete and the pass is retried.
+        """
+        referenced = select(ApplicationModel.job_posting_id)
+        expired = [
+            posting_id
+            for (posting_id,) in session.query(JobPostingModel.id).filter(
+                JobPostingModel.closed_at.isnot(None),
+                JobPostingModel.closed_at < cutoff,
+                ~JobPostingModel.id.in_(referenced),
+            )
+        ]
+        vectors = delete_ids(
+            session, JobPostingEmbeddingModel, JobPostingEmbeddingModel.job_posting_id, expired
+        )
+        return {
+            "job_posting_embeddings": vectors,
+            "job_postings": delete_ids(session, JobPostingModel, JobPostingModel.id, expired),
         }
 
 

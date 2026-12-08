@@ -14,9 +14,9 @@ from collections.abc import Sequence
 from typing import Any
 
 from personalos.domain.context import ExecutionContext
-from personalos.domain.discovery import BoardListing
+from personalos.domain.discovery import BoardListing, KnownPostings
 from personalos.domain.health import HealthCheckResult, run_check
-from personalos.domain.job_boards import CrawlStatus, JobBoard
+from personalos.domain.job_boards import JobBoard
 from personalos.domain.job_search import RawPosting, SearchProfile
 from personalos.executor.retry import dispatch_with_retry
 from personalos.policy import IntentOrigin, ToolIntent
@@ -119,27 +119,35 @@ class GatewayBoardLister:
         self.gateway = gateway
         self.context = context
 
-    async def list_board(self, board: JobBoard, *, queries: Sequence[str] = ()) -> BoardListing:
-        """Read `board` whole. Raises the mapped tool failure when it could not be read."""
+    async def list_board(
+        self,
+        board: JobBoard,
+        *,
+        queries: Sequence[str] = (),
+        known: KnownPostings | None = None,
+    ) -> BoardListing:
+        """Read `board`, incrementally against `known` when given.
+
+        Raises the mapped tool failure when it could not be read.
+        """
+        arguments: dict[str, Any] = {
+            "provider": board.provider.value,
+            "board": board.model_dump(mode="json"),
+            "queries": list(queries),
+        }
+        if known is not None:
+            arguments["known"] = known.to_json()
         intent = ToolIntent(
             server=JOB_PROVIDERS_SERVER,
             tool=CRAWL_BOARD_TOOL,
-            arguments={
-                "provider": board.provider.value,
-                "board": board.model_dump(mode="json"),
-                "queries": list(queries),
-            },
+            arguments=arguments,
             origin=IntentOrigin.SYSTEM,
             mutating=False,
             requested_by=f"executor:job_discovery#{CRAWL_BOARD_TOOL}",
             **({"context": self.context} if self.context else {}),
         )
         result = (await self.gateway.dispatch(intent)).unwrap()
-        return BoardListing(
-            status=CrawlStatus(result.get("status", CrawlStatus.OK.value)),
-            postings=tuple(RawPosting.model_validate(raw) for raw in result.get("postings", [])),
-            posting_count=result.get("posting_count"),
-        )
+        return BoardListing.from_json(result)
 
 
 __all__ = ["GatewayBoardLister", "GatewayJobProvider"]

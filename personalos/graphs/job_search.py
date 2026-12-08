@@ -370,11 +370,13 @@ class PostingSource(Protocol):
 
 
 class PostingCatalog(Protocol):
-    """The durable record of every posting discovered, one row per opening.
+    """The durable record of every posting discovered, one row per posting.
 
-    What makes dedupe hold *across* runs: `deduplicate` only sees one run's
-    postings, while this resolves each to the row an earlier run, or another
-    provider, already created for the same `dedupe_key`.
+    What makes identity hold *across* runs: `deduplicate` only sees one run's
+    postings, while this resolves each to the row an earlier run already
+    created for the same posting (`NormalizedPosting.posting_key`: provider,
+    board, id), updating its content if it changed. The same role on another
+    board is its own row, linked by `cross_post_key`.
     """
 
     async def record(self, postings: Sequence[NormalizedPosting]) -> Sequence[PersistedPosting]:
@@ -753,6 +755,9 @@ class DictPostingNormalizer:
         "remote": ("remote", "is_remote"),
         "skills": ("skills", "tags"),
         "posted_at": ("posted_at", "date_posted"),
+        # The board within the provider: Greenhouse's token, Ashby's board,
+        # a Lever or Workday site. Part of the posting's catalog identity.
+        "board": ("board_token", "board", "site"),
     }
 
     def __init__(self, requirement_extractor: RequirementExtractor | None = None):
@@ -815,6 +820,7 @@ class DictPostingNormalizer:
             return NormalizedPosting(
                 source=raw.provider,
                 source_job_id=_as_str(picked["source_job_id"]),
+                board=picked["board"] if isinstance(picked["board"], str) else None,
                 title=str(picked["title"]),
                 company=str(picked["company"]),
                 location=_as_str(picked["location"]),

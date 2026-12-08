@@ -18,11 +18,12 @@ from typing import Any
 
 import httpx
 
-from personalos.domain.discovery import BoardListing
+from personalos.domain.discovery import BoardListing, KnownPostings
 from personalos.domain.job_boards import CrawlRecorder, CrawlStatus
 from personalos.domain.job_search import RawPosting, SearchProfile
 from personalos.providers.base import ProviderUnavailable, record_crawl
 from personalos.providers.http import DEFAULT_TIMEOUT_SECONDS, ProviderHttp
+from personalos.providers.listing import inline_listing, not_modified_listing
 from personalos.providers.text import (
     html_to_text,
     is_remote,
@@ -153,28 +154,44 @@ async def _listed_jobs(http: ProviderHttp, board: str) -> list[Mapping[str, Any]
     body = await http.get_json(f"{BASE_URL}/{board}", params={"includeCompensation": "true"})
     if body is None:
         return None
+    return _listed(body)
+
+
+def _listed(body: Any) -> list[Mapping[str, Any]]:
     jobs = (mapping(job) for job in items(mapping(body).get("jobs")))
     return [job for job in jobs if job and job.get("isListed") is not False]
 
 
-async def list_board(http: ProviderHttp, board: str, company: str) -> BoardListing:
+async def list_board(
+    http: ProviderHttp, board: str, company: str, *, known: KnownPostings | None = None
+) -> BoardListing:
     """Every listed posting on one Ashby board, unfiltered.
 
-    `NOT_FOUND` when Ashby says there is no such board. Raises
+    One request, conditional on the board's validators when `known` has any.
+    With `known`, only postings whose entry changed are returned; every one
+    is listed. `NOT_FOUND` when Ashby says there is no such board. Raises
     `ProviderUnavailable` when the board could not be read.
     """
     if not _BOARD.match(board):
         raise ValueError(f"invalid ashby board name: {board}")
-    jobs = await _listed_jobs(http, board)
-    if jobs is None:
-        return BoardListing(CrawlStatus.NOT_FOUND)
-    postings = tuple(
-        RawPosting(
-            provider=AshbyProvider.name, payload=AshbyProvider._to_payload(job, board, company)
-        )
-        for job in jobs
+    answer = await http.get_json_conditional(
+        f"{BASE_URL}/{board}",
+        params={"includeCompensation": "true"},
+        etag=known.etag if known else None,
+        last_modified=known.last_modified if known else None,
     )
-    return BoardListing(CrawlStatus.OK, postings, posting_count=len(jobs))
+    if answer.not_modified and known is not None:
+        return not_modified_listing(known, answer.etag, answer.last_modified)
+    if answer.body is None:
+        return BoardListing(CrawlStatus.NOT_FOUND)
+    return inline_listing(
+        AshbyProvider.name,
+        _listed(answer.body),
+        lambda job: AshbyProvider._to_payload(job, board, company),
+        known=known,
+        etag=answer.etag,
+        last_modified=answer.last_modified,
+    )
 
 
 def _annual_salary(compensation: Mapping[str, Any]) -> tuple[int | None, int | None, str | None]:

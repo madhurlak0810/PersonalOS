@@ -239,6 +239,7 @@
         {
           "source": "greenhouse",
           "source_job_id": "acme:4012345",
+          "board": "acme",
           "title": "Senior Backend Engineer",
           "company": "Acme",
           "location": "Remote - US",
@@ -269,6 +270,7 @@
         {
           "source": "greenhouse",
           "source_job_id": "acme:4012399",
+          "board": "acme",
           "title": "Frontend Engineer",
           "company": "Acme",
           "location": "New York, NY",
@@ -294,6 +296,7 @@
         {
           "source": "greenhouse",
           "source_job_id": "acme:4012400",
+          "board": "acme",
           "title": "Backend Engineer, Payments",
           "company": "Acme",
           "location": "Remote - US",
@@ -555,6 +558,7 @@
         {
           "source": "lever",
           "source_job_id": "acme:5ac21346-8e0c-4494-8e7a-3eb92ff77902",
+          "board": "acme",
           "title": "Senior Backend Engineer",
           "company": "Acme, Inc.",
           "location": "Remote - US",
@@ -585,6 +589,7 @@
         {
           "source": "lever",
           "source_job_id": "acme:0b8d5f6e-11aa-4c3e-9a55-2f0c1d7e9b10",
+          "board": "acme",
           "title": "Data Engineer",
           "company": "Acme, Inc.",
           "location": "Berlin",
@@ -603,6 +608,7 @@
         {
           "source": "lever",
           "source_job_id": "acme:7f3e2d1c-0b9a-4876-a543-210fedcba987",
+          "board": "acme",
           "title": "Backend Engineer, Payments",
           "company": "Acme, Inc.",
           "location": "Remote - US",
@@ -633,6 +639,7 @@
         {
           "source": "lever",
           "source_job_id": "acme:9e8d7c6b-5a49-4382-9170-6f5e4d3c2b1a",
+          "board": "acme",
           "title": "Site Reliability Engineer",
           "company": "Acme, Inc.",
           "location": null,
@@ -834,6 +841,7 @@
         {
           "source": "ashby",
           "source_job_id": "acme:1c0f9a52-6d0e-4f1b-9a1e-8c7b6a5d4e3f",
+          "board": "acme",
           "title": "Senior Backend Engineer",
           "company": "Acme",
           "location": "Remote - US",
@@ -864,6 +872,7 @@
         {
           "source": "ashby",
           "source_job_id": "acme:2d1e0b63-7e1f-4a2c-8b2f-9d8c7b6e5f40",
+          "board": "acme",
           "title": "Product Designer",
           "company": "Acme",
           "location": "San Francisco, CA",
@@ -882,6 +891,7 @@
         {
           "source": "ashby",
           "source_job_id": "acme:3e2f1c74-8f20-4b3d-9c30-ae9d8c7f6051",
+          "board": "acme",
           "title": "Backend Engineer, Payments",
           "company": "Acme",
           "location": "Remote - US",
@@ -1110,6 +1120,7 @@
         {
           "source": "workday",
           "source_job_id": "acme.wd5.myworkdayjobs.com/AcmeCareers:/job/Remote-US/Senior-Backend-Engineer_JR1001",
+          "board": "acme.wd5.myworkdayjobs.com/AcmeCareers",
           "title": "Senior Backend Engineer",
           "company": "Acme",
           "location": "Remote - US",
@@ -1140,6 +1151,7 @@
         {
           "source": "workday",
           "source_job_id": "acme.wd5.myworkdayjobs.com/AcmeCareers:/job/Austin-TX/Solutions-Architect_JR1002",
+          "board": "acme.wd5.myworkdayjobs.com/AcmeCareers",
           "title": "Solutions Architect",
           "company": "Acme",
           "location": "Austin, TX",
@@ -1158,6 +1170,7 @@
         {
           "source": "workday",
           "source_job_id": "acme.wd5.myworkdayjobs.com/AcmeCareers:/job/Remote-US/Backend-Engineer--Payments_JR1003",
+          "board": "acme.wd5.myworkdayjobs.com/AcmeCareers",
           "title": "Backend Engineer, Payments",
           "company": "Acme",
           "location": "Remote - US",

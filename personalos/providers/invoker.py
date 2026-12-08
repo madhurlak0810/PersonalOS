@@ -9,7 +9,7 @@ than a comment.
 from collections.abc import Iterable
 from typing import Any
 
-from personalos.domain.discovery import BoardLister
+from personalos.domain.discovery import BoardLister, KnownPostings
 from personalos.domain.errors import ErrorCode, PersonalOSError
 from personalos.domain.job_boards import JobBoard
 from personalos.domain.job_search import SearchProfile
@@ -93,20 +93,16 @@ class JobProviderInvoker:
             if board.provider.value != arguments.get("provider"):
                 return _failure("crawl_board names two different providers", ErrorCode.VALIDATION)
             queries = [str(query) for query in arguments.get("queries") or ()]
-            listing = await self.lister.list_board(board, queries=queries)
+            if "known" in arguments:
+                known = KnownPostings.from_json(arguments["known"])
+                listing = await self.lister.list_board(board, queries=queries, known=known)
+            else:
+                listing = await self.lister.list_board(board, queries=queries)
         except PersonalOSError as exc:
             return _failure(exc.message, exc.code)
         except Exception as exc:  # noqa: BLE001 - a provider bug is a tool failure, not a crash
             return _failure(f"{type(exc).__name__}: {exc}", ErrorCode.TOOL_FAILURE)
-        return {
-            "success": True,
-            "result": {
-                "status": listing.status.value,
-                "posting_count": listing.posting_count,
-                "postings": [raw.model_dump(mode="json") for raw in listing.postings],
-            },
-            "error": None,
-        }
+        return {"success": True, "result": listing.to_json(), "error": None}
 
 
 def _failure(error: str, code: ErrorCode) -> dict[str, Any]:
