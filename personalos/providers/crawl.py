@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 
 import httpx
 
-from personalos.domain.discovery import BoardListing, HostPacer
+from personalos.domain.discovery import BoardListing, HostPacer, KnownPostings
 from personalos.domain.job_boards import BoardProvider, JobBoard
 from personalos.providers import ashby, greenhouse, lever, workday
 from personalos.providers.http import (
@@ -73,16 +73,27 @@ class ProviderBoardLister:
         self.workday_max_pages = workday_max_pages
         self.workday_max_details = workday_max_details
 
-    async def list_board(self, board: JobBoard, *, queries: Sequence[str] = ()) -> BoardListing:
-        """Every posting `board` lists. Raises `ProviderUnavailable` if it could not be read."""
+    async def list_board(
+        self,
+        board: JobBoard,
+        *,
+        queries: Sequence[str] = (),
+        known: KnownPostings | None = None,
+    ) -> BoardListing:
+        """Every posting `board` lists. Raises `ProviderUnavailable` if it could not be read.
+
+        Given the board's seen-set (`known`), incrementally: conditional on
+        the board's validators, and fetching or returning only the postings
+        that are new or changed (see each adapter's `list_board`).
+        """
         provider = BoardProvider(board.provider)
         http = self.http[provider]
         if provider is BoardProvider.GREENHOUSE:
-            return await greenhouse.list_board(http, board.token, board.company)
+            return await greenhouse.list_board(http, board.token, board.company, known=known)
         if provider is BoardProvider.LEVER:
-            return await lever.list_board(http, board.token, board.company)
+            return await lever.list_board(http, board.token, board.company, known=known)
         if provider is BoardProvider.ASHBY:
-            return await ashby.list_board(http, board.token, board.company)
+            return await ashby.list_board(http, board.token, board.company, known=known)
         return await workday.list_site(
             http,
             board.token,
@@ -90,6 +101,7 @@ class ProviderBoardLister:
             queries=queries,
             max_pages=self.workday_max_pages,
             max_details=self.workday_max_details,
+            known=known,
         )
 
 

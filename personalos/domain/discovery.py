@@ -28,9 +28,11 @@ interrupt.
 """
 
 import hashlib
+import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from enum import Enum
 from typing import Any, Protocol
 
 from personalos.domain.job_boards import CrawlStatus, JobBoard
@@ -117,6 +119,73 @@ def is_due(board: JobBoard, now: datetime, schedule: CrawlSchedule = DEFAULT_SCH
 
 
 @dataclass(frozen=True)
+class SeenPosting:
+    """What the last crawl of a board knew about one posting it listed.
+
+    `version` is the provider's own change marker for the posting -- its
+    `updated_at` where the board reports one (Greenhouse), else a digest of
+    the posting's list entry (`version_of`) -- and is what an adapter compares
+    to decide whether the posting needs fetching again. `content_hash` is the
+    stored row's `NormalizedPosting.content_hash`.
+    """
+
+    version: str | None = None
+    content_hash: str | None = None
+
+
+@dataclass(frozen=True)
+class KnownPostings:
+    """A board's seen-set, handed to the adapter so it fetches only what is new or changed.
+
+    `etag` / `last_modified` are the validators the board's list answered
+    with last time, sent back as `If-None-Match` / `If-Modified-Since`.
+    `seen` maps each `source_job_id` the board listed to what was known of it.
+    The worker keeps it in Redis (`apps.worker.discovery_state.SeenSets`),
+    mirrored on the Postgres rows (`job_postings.source_version` and
+    `.content_hash`, `job_boards.etag` and `.last_modified`), which rebuild
+    it whenever Redis has nothing.
+    """
+
+    etag: str | None = None
+    last_modified: str | None = None
+    seen: Mapping[str, SeenPosting] = field(default_factory=dict)
+
+    def version(self, source_job_id: str) -> str | None:
+        """The version last seen for `source_job_id`, or `None` if it is new."""
+        known = self.seen.get(source_job_id)
+        return known.version if known else None
+
+    def to_json(self) -> dict[str, Any]:
+        """Plain data, for the tool gateway and for Redis."""
+        return {
+            "etag": self.etag,
+            "last_modified": self.last_modified,
+            "seen": {
+                key: {"v": item.version, "h": item.content_hash} for key, item in self.seen.items()
+            },
+        }
+
+    @classmethod
+    def from_json(cls, data: Any) -> "KnownPostings":
+        """The inverse of `to_json`; anything malformed reads as nothing known."""
+        if not isinstance(data, Mapping):
+            return cls()
+        seen: dict[str, SeenPosting] = {}
+        raw_seen = data.get("seen")
+        if isinstance(raw_seen, Mapping):
+            for key, item in raw_seen.items():
+                if isinstance(item, Mapping):
+                    seen[str(key)] = SeenPosting(
+                        version=_text(item.get("v")), content_hash=_text(item.get("h"))
+                    )
+        return cls(
+            etag=_text(data.get("etag")),
+            last_modified=_text(data.get("last_modified")),
+            seen=seen,
+        )
+
+
+@dataclass(frozen=True)
 class BoardListing:
     """What one read of one board found.
 
@@ -125,11 +194,91 @@ class BoardListing:
     not be read raises instead. `posting_count` is the board's own total when
     the provider reports one; a Workday listing is a set of searches and has
     none.
+
+    Read incrementally (`BoardLister.list_board` given a `KnownPostings`):
+
+    - `postings` holds only what is new or changed, with its full content:
+      nothing else needs fetching, normalizing or writing.
+    - `listed` maps *every* `source_job_id` the board listed to its version:
+      what moves `last_seen_at` and keeps a posting open. A `None` version is
+      a posting listed but not fetched (its detail failed): seen, and fetched
+      again next time.
+    - `not_modified` is the board answering `304` to the conditional list
+      request: everything is as it was, and `listed` is empty.
+    - `complete` is False when the listing may leave postings out without
+      their being gone: a Workday site is read through capped searches.
+      Absence from an incomplete listing closes nothing; only `gone` -- known
+      postings re-checked one by one and found taken down -- counts.
+    - `etag` / `last_modified` are the list's validators, for next time.
+
+    A listing built without `listed` lists exactly its `postings`.
     """
 
     status: CrawlStatus
     postings: tuple[RawPosting, ...] = ()
     posting_count: int | None = None
+    listed: Mapping[str, str | None] = field(default_factory=dict)
+    complete: bool = True
+    gone: tuple[str, ...] = ()
+    not_modified: bool = False
+    etag: str | None = None
+    last_modified: str | None = None
+
+    def listed_versions(self) -> dict[str, str | None]:
+        """Every `source_job_id` listed, with its version (see the class docstring)."""
+        if self.listed:
+            return dict(self.listed)
+        found: dict[str, str | None] = {}
+        for raw in self.postings:
+            source_job_id = raw.payload.get("id")
+            if isinstance(source_job_id, str | int) and not isinstance(source_job_id, bool):
+                found[str(source_job_id)] = None
+        return found
+
+    def to_json(self) -> dict[str, Any]:
+        """Plain data, for the tool gateway's result."""
+        return {
+            "status": self.status.value,
+            "posting_count": self.posting_count,
+            "postings": [raw.model_dump(mode="json") for raw in self.postings],
+            "listed": dict(self.listed),
+            "complete": self.complete,
+            "gone": list(self.gone),
+            "not_modified": self.not_modified,
+            "etag": self.etag,
+            "last_modified": self.last_modified,
+        }
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> "BoardListing":
+        """The inverse of `to_json`."""
+        listed = data.get("listed")
+        return cls(
+            status=CrawlStatus(data.get("status", CrawlStatus.OK.value)),
+            postings=tuple(RawPosting.model_validate(raw) for raw in data.get("postings") or ()),
+            posting_count=data.get("posting_count"),
+            listed=(
+                {str(key): _text(value) for key, value in listed.items()}
+                if isinstance(listed, Mapping)
+                else {}
+            ),
+            complete=bool(data.get("complete", True)),
+            gone=tuple(str(item) for item in data.get("gone") or ()),
+            not_modified=bool(data.get("not_modified", False)),
+            etag=_text(data.get("etag")),
+            last_modified=_text(data.get("last_modified")),
+        )
+
+
+def version_of(entry: Any) -> str:
+    """A list entry's version when the provider gives no `updated_at`: a digest of the entry.
+
+    Canonical JSON, so key order does not change it: any change to what the
+    board lists for the posting is a new version, and an unchanged entry
+    never is.
+    """
+    encoded = json.dumps(entry, sort_keys=True, default=repr).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:32]
 
 
 class BoardLister(Protocol):
@@ -139,9 +288,43 @@ class BoardLister(Protocol):
     be read; that is a failed crawl, and the board backs off.
     """
 
-    async def list_board(self, board: JobBoard, *, queries: Sequence[str] = ()) -> BoardListing:
-        """List `board`. `queries` are the search texts for a board that needs them (Workday)."""
+    async def list_board(
+        self,
+        board: JobBoard,
+        *,
+        queries: Sequence[str] = (),
+        known: KnownPostings | None = None,
+    ) -> BoardListing:
+        """List `board`. `queries` are the search texts for a board that needs them
+        (Workday); `known` is its seen-set, so only new or changed postings are fetched."""
         ...
+
+
+# --- Posting lifecycle ---------------------------------------------------------------
+
+#: Consecutive successful crawls a posting must be missing from before it is
+#: closed. One missing listing can be a board's blip; a failed crawl never
+#: counts.
+CLOSE_AFTER_MISSED_CRAWLS = 2
+
+
+class PostingEventType(str, Enum):
+    """Outbox events the catalog stages as postings come, change and go.
+
+    Staged through `stage_event` in the transaction that writes the row, so
+    the match consumer and the Redis broker receive them like any other
+    event. Payloads are pointers: the posting's id, identity, content version
+    and cross-post key, never its text.
+    """
+
+    #: A posting the catalog had never stored.
+    DISCOVERED = "posting.discovered"
+    #: A stored posting's content changed; its content version was bumped.
+    CHANGED = "posting.changed"
+    #: Missing from `CLOSE_AFTER_MISSED_CRAWLS` successful crawls of its board in a row.
+    CLOSED = "posting.closed"
+    #: A closed posting listed again.
+    REOPENED = "posting.reopened"
 
 
 class HostPacer(Protocol):
@@ -214,10 +397,15 @@ __all__ = [
     "DEFAULT_SCHEDULE",
     "DEFAULT_POSTING_WINDOW_DAYS",
     "DEFAULT_SWEEP_SECONDS",
+    "CLOSE_AFTER_MISSED_CRAWLS",
     "BoardLister",
     "BoardListing",
     "CrawlSchedule",
     "HostPacer",
+    "KnownPostings",
+    "PostingEventType",
+    "SeenPosting",
+    "version_of",
     "effective_interval_seconds",
     "host_interval",
     "is_due",

@@ -7,6 +7,7 @@ the row count a deployment would actually see.
 
 from uuid import uuid4
 
+from personalos.domain.job_search import posting_identity_key
 from personalos.policy import Decision
 from personalos.providers import FakeJobProvider
 from tests.fixtures import job_provider_contract as recorded
@@ -62,13 +63,21 @@ async def test_same_posting_from_two_adapters_collapses_into_one_row(tmp_path):
 
     rows = stored_postings(factory)
     assert len(rows) == 1
-    # First provider to return it keeps the attribution.
+    # First provider to return it keeps the attribution, and the row is keyed
+    # by that posting's identity: provider, board and id.
     assert rows[0].source == "board_a"
     assert rows[0].source_job_id == "a-17"
-    assert rows[0].dedupe_key == final["duplicate_dedupe_keys"][0]
+    assert rows[0].dedupe_key == posting_identity_key("board_a", None, "a-17")
     assert len(rows[0].description_hash) == 64
     assert final["persisted_postings"] == [
-        {"job_posting_id": str(rows[0].id), "dedupe_key": rows[0].dedupe_key, "created": True}
+        {
+            "job_posting_id": str(rows[0].id),
+            "dedupe_key": rows[0].dedupe_key,
+            "created": True,
+            "changed": False,
+            "content_version": 1,
+            "reopened": False,
+        }
     ]
 
 
@@ -84,8 +93,13 @@ async def test_repeating_a_search_does_not_add_rows(tmp_path):
     assert second["persisted_postings"] == [{**first["persisted_postings"][0], "created": False}]
 
 
-async def test_a_posting_seen_first_on_another_board_in_a_later_run_collapses(tmp_path):
-    """Cross-provider dedupe holds across runs, not only within one."""
+async def test_a_posting_seen_first_on_another_board_in_a_later_run_is_linked_not_merged(tmp_path):
+    """Across runs, the same role on another board is its own row, linked as a cross-post.
+
+    Each board's posting has its own id and lifecycle (one may close while
+    the other stays up), so the catalog keeps both and links them by
+    `cross_post_key` rather than merging them.
+    """
     factory = session_factory(tmp_path)
     board_a, board_b = two_boards_one_posting()
 
@@ -95,9 +109,9 @@ async def test_a_posting_seen_first_on_another_board_in_a_later_run_collapses(tm
     later = await discover(graph_b)
 
     rows = stored_postings(factory)
-    assert len(rows) == 1
-    assert rows[0].source == "board_a"
-    assert later["persisted_postings"][0]["created"] is False
+    assert [row.source for row in rows] == ["board_a", "board_b"]
+    assert later["persisted_postings"][0]["created"] is True
+    assert rows[0].cross_post_key == rows[1].cross_post_key
 
 
 async def test_distinct_postings_are_kept_apart(tmp_path):
@@ -189,29 +203,36 @@ async def test_the_same_posting_on_greenhouse_lever_ashby_and_workday_is_one_row
     (row,) = [r for r in rows if r.title == "Senior Backend Engineer"]
     # The first provider to return it keeps the attribution.
     assert (row.source, row.source_job_id) == ("greenhouse", "acme:4012345")
-    assert row.dedupe_key in final["duplicate_dedupe_keys"]
-    # One row per distinct opening, however many boards listed it.
+    assert row.dedupe_key == posting_identity_key("greenhouse", "acme", "acme:4012345")
+    # One row per distinct opening within a run, however many boards listed it.
     assert len(final["raw_postings"]) > len(final["deduplicated_postings"]) == len(rows)
     assert len({r.dedupe_key for r in rows}) == len(rows)
     assert {p["dedupe_key"] for p in final["persisted_postings"]} == {r.dedupe_key for r in rows}
 
 
-async def test_a_board_listing_it_later_resolves_to_the_existing_row(tmp_path):
+async def test_a_board_listing_it_later_is_linked_to_the_existing_row(tmp_path):
+    """Each later board's copy is a row of its own, linked to the first by `cross_post_key`.
+
+    The rows already stored are untouched: same keys, same ids.
+    """
     factory = session_factory(tmp_path)
     first, *later = real_boards()
 
     graph, _, _ = build_discovery_graph([first], factory)
     await discover(graph)
     before = {r.dedupe_key: r.id for r in stored_postings(factory)}
+    (original,) = [r for r in stored_postings(factory) if r.title == "Senior Backend Engineer"]
     for adapter in later:
         graph, _, _ = build_discovery_graph([adapter], factory)
-        final = await discover(graph)
-        shared = [
-            p
-            for p in final["persisted_postings"]
-            if p["dedupe_key"].startswith("acme|senior backend engineer|")
+        await discover(graph)
+        copies = [
+            r
+            for r in stored_postings(factory)
+            if r.source == adapter.name and r.title == "Senior Backend Engineer"
         ]
-        assert [p["created"] for p in shared] == [False], adapter.name
+        assert len(copies) == 1, adapter.name
+        assert copies[0].id != original.id
+        assert copies[0].cross_post_key == original.cross_post_key, adapter.name
 
     rows = {r.dedupe_key: r.id for r in stored_postings(factory)}
     assert {k: v for k, v in rows.items() if k in before} == before

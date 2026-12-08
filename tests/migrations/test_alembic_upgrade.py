@@ -130,3 +130,78 @@ def test_downgrade_and_reupgrade_round_trips(empty_database):
     command.upgrade(cfg, "head")
     inspector = inspect(empty_database)
     assert EXPECTED_TABLES <= set(inspector.get_table_names())
+
+
+def test_posting_identity_migration_preserves_application_links(empty_database):
+    """`202612070001` re-keys postings by identity, merging typo-fix duplicates,
+    and every `applications.job_posting_id` still points at a posting afterwards."""
+    cfg = _alembic_config()
+    command.upgrade(cfg, "202612030002")
+    user_a, user_b = "00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b"
+    first, duplicate, other = (
+        "00000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000002",
+        "00000000-0000-0000-0000-000000000003",
+    )
+    with empty_database.begin() as conn:
+        for user in (user_a, user_b):
+            conn.execute(
+                text("INSERT INTO users (id, created_at, updated_at) VALUES (:id, now(), now())"),
+                {"id": user},
+            )
+        for posting_id, source_job_id, text_hash in (
+            (first, "acme:1", "a" * 64),
+            (duplicate, "acme:1", "b" * 64),
+            (other, "acme:2", "c" * 64),
+        ):
+            conn.execute(
+                text(
+                    "INSERT INTO job_postings (id, source, source_job_id, title, company, "
+                    "raw_json, normalized_json, description_hash, dedupe_key, discovered_at, "
+                    "last_seen_at, created_at, updated_at) VALUES (:id, 'greenhouse', :sid, "
+                    "'Backend Engineer', 'Acme', CAST(:raw AS json), CAST('{}' AS json), :hash, "
+                    ":key, now(), now(), now(), now())"
+                ),
+                {
+                    "id": posting_id,
+                    "sid": source_job_id,
+                    "raw": '{"board_token": "acme"}',
+                    "hash": text_hash,
+                    "key": f"acme|backend engineer|{text_hash}",
+                },
+            )
+        links = {
+            "00000000-0000-0000-0000-0000000000a1": (first, user_a),
+            "00000000-0000-0000-0000-0000000000a2": (duplicate, user_b),
+            "00000000-0000-0000-0000-0000000000a3": (other, user_a),
+        }
+        for application_id, (posting_id, user_id) in links.items():
+            conn.execute(
+                text(
+                    "INSERT INTO applications (id, job_posting_id, user_id, created_at, "
+                    "updated_at) VALUES (:id, :posting, :user, now(), now())"
+                ),
+                {"id": application_id, "posting": posting_id, "user": user_id},
+            )
+
+    command.upgrade(cfg, "head")
+
+    with empty_database.connect() as conn:
+        postings = {
+            str(row.id): row
+            for row in conn.execute(
+                text("SELECT id, dedupe_key, board, content_version FROM job_postings")
+            )
+        }
+        moved = dict(
+            conn.execute(text("SELECT id::text, job_posting_id::text FROM applications")).all()
+        )
+    assert len(postings) == 2
+    assert set(moved) == set(links)
+    assert all(posting_id in postings for posting_id in moved.values())
+    # Both applications on acme:1 now share its one row, at content version 2.
+    merged = moved["00000000-0000-0000-0000-0000000000a1"]
+    assert moved["00000000-0000-0000-0000-0000000000a2"] == merged
+    assert postings[merged].dedupe_key == "id|greenhouse|acme|acme:1"
+    assert (postings[merged].board, postings[merged].content_version) == ("acme", 2)
+    assert moved["00000000-0000-0000-0000-0000000000a3"] == other

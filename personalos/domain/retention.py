@@ -7,7 +7,8 @@ vocabulary they share and the rules that need no database.
 Retention removes data that has done its job: events already delivered,
 progress events of finished workflows, the checkpoint history behind a
 finished run, email text past the point it is useful, superseded drafts no
-action depended on, and evidence nothing cites any more. It never removes the
+action depended on, evidence nothing cites any more, and job postings long
+closed that no application points to. It never removes the
 audit trail (`PROTECTED_TABLES`) and never removes evidence a retained artifact
 version still cites.
 
@@ -43,6 +44,10 @@ class RetentionClass(str, Enum):
     DRAFTS = "drafts"
     #: Evidence chunks a newer resume no longer contains, once nothing cites them.
     RETIRED_EVIDENCE = "retired_evidence"
+    #: Job postings closed this long ago (`job_postings.closed_at`) that no
+    #: application references, and their embeddings. A posting an
+    #: application points to is never removed.
+    CLOSED_POSTINGS = "closed_postings"
 
 
 #: Days each class is kept. 0 keeps it forever.
@@ -55,6 +60,7 @@ DEFAULT_RETENTION_DAYS: Mapping[RetentionClass, int] = {
     RetentionClass.EMAIL_CONTENT: 30,
     RetentionClass.DRAFTS: 180,
     RetentionClass.RETIRED_EVIDENCE: 30,
+    RetentionClass.CLOSED_POSTINGS: 30,
 }
 
 #: The order classes are applied in. Drafts go before retired evidence, so
@@ -66,6 +72,7 @@ RETENTION_ORDER: tuple[RetentionClass, ...] = (
     RetentionClass.EMAIL_CONTENT,
     RetentionClass.DRAFTS,
     RetentionClass.RETIRED_EVIDENCE,
+    RetentionClass.CLOSED_POSTINGS,
 )
 
 #: The audit trail. Retention never deletes from these tables; only a purge

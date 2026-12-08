@@ -17,9 +17,17 @@ Two implementations of each, chosen by `DISCOVERY_STATE` (`build_discovery_state
     per interval and run in Lua on the server's clock, so every worker
     draws from the same bucket whatever its own clock says. A host's
     `Retry-After` is a `hold` on the same hash.
+  - `<prefix>:seen:<board_id>` -- the board's seen-set: a hash of
+    `source_job_id` to the version and content hash the last crawl saw,
+    and `<prefix>:validators:<board_id>`, its list's `ETag` and
+    `Last-Modified`. What lets a crawl fetch only what is new or changed.
+    Mirrored on the Postgres rows, which rebuild it when it is missing.
 
 - **In process**, when there is no Redis: the same three behaviours over
   dicts, for one worker process (or several crawl loops inside one).
+
+The in-process fallback keeps no seen-set: each crawl reads it from its
+Postgres mirror (`SqlPostingCatalog.known`), which is what Redis saves.
 
 **Nothing here is the source of truth.** Postgres is: the sweep recomputes
 what is due from `job_boards` every minute, and a crawl claims its board in
@@ -31,6 +39,7 @@ due.
 """
 
 import asyncio
+import json
 import math
 import threading
 import time
@@ -40,7 +49,7 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol
 from uuid import uuid4
 
-from personalos.domain.discovery import HostPacer, host_interval
+from personalos.domain.discovery import HostPacer, KnownPostings, SeenPosting, host_interval
 
 _EPOCH = datetime(1970, 1, 1)
 
@@ -48,6 +57,9 @@ _EPOCH = datetime(1970, 1, 1)
 DEFAULT_PREFIX = "{personalos:discovery}"
 #: Tokens a host's bucket holds: 1 is strict spacing, one request per interval.
 DEFAULT_BURST = 1
+#: How long a board's seen-set outlives its last crawl. Longer than any
+#: crawl interval; a board removed from the registry is forgotten after it.
+DEFAULT_SEEN_TTL_SECONDS = 14 * 24 * 3600
 
 
 def _ms(when: datetime) -> int:
@@ -90,15 +102,33 @@ class BoardLock(Protocol):
         ...
 
 
+class SeenSets(Protocol):
+    """Each board's seen-set, between crawls (`personalos.domain.discovery.KnownPostings`)."""
+
+    async def load(self, board_id: int) -> KnownPostings | None:
+        """The board's seen-set, or `None` when none is kept (read Postgres instead)."""
+        ...
+
+    async def save(self, board_id: int, known: KnownPostings) -> None:
+        """Replace the board's seen-set with `known`."""
+        ...
+
+    async def forget(self, board_id: int) -> None:
+        """Drop the board's seen-set, so the next crawl rebuilds it from Postgres."""
+        ...
+
+
 @dataclass(frozen=True)
 class DiscoveryState:
-    """The three pieces a crawl needs, from one backend."""
+    """The pieces a crawl needs, from one backend."""
 
     queue: CrawlQueue
     lock: BoardLock
     pacer: HostPacer
     #: "redis" or "memory", for the startup log.
     kind: str
+    #: Where seen-sets are kept between crawls; `None` reads them from Postgres.
+    seen: SeenSets | None = None
 
 
 # --- In process --------------------------------------------------------------------
@@ -236,9 +266,7 @@ local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 
 # KEYS[1]: the host's bucket. ARGV[1]: spacing (ms), ARGV[2]: burst.
 # Returns 0 when a token was taken, else how many ms until one is due.
-_TAKE = (
-    _NOW
-    + """
+_TAKE = _NOW + """
 local spacing = tonumber(ARGV[1])
 local burst = tonumber(ARGV[2])
 local f = redis.call('HMGET', KEYS[1], 'tokens', 'ts', 'hold')
@@ -263,12 +291,9 @@ redis.call('HSET', KEYS[1], 'tokens', tostring(tokens), 'ts', tostring(now))
 redis.call('PEXPIRE', KEYS[1], math.max(spacing * burst, hold - now) + 60000)
 return wait
 """
-)
 
 # KEYS[1]: the host's bucket. ARGV[1]: how long to hold the host (ms).
-_HOLD = (
-    _NOW
-    + """
+_HOLD = _NOW + """
 local until_ms = now + tonumber(ARGV[1])
 local hold = tonumber(redis.call('HGET', KEYS[1], 'hold')) or 0
 if until_ms > hold then
@@ -279,7 +304,6 @@ local ttl = redis.call('PTTL', KEYS[1])
 if ttl < (hold - now) + 60000 then redis.call('PEXPIRE', KEYS[1], (hold - now) + 60000) end
 return hold
 """
-)
 
 
 class _RedisBacked:
@@ -379,6 +403,91 @@ class RedisHostPacer(_RedisBacked):
         await self._call(self._hold, keys=[self._key(host)], args=[hold_ms])
 
 
+class RedisSeenSets(_RedisBacked):
+    """`SeenSets` as a hash per board plus its validators, replaced whole on each save."""
+
+    def __init__(
+        self,
+        client: Any,
+        prefix: str = DEFAULT_PREFIX,
+        *,
+        ttl_seconds: int = DEFAULT_SEEN_TTL_SECONDS,
+    ):
+        super().__init__(client, prefix)
+        self.ttl_seconds = ttl_seconds
+
+    def _keys(self, board_id: int) -> tuple[str, str]:
+        return f"{self.prefix}:seen:{board_id}", f"{self.prefix}:validators:{board_id}"
+
+    async def load(self, board_id: int) -> KnownPostings | None:
+        known: KnownPostings | None = await self._call(self._load, board_id)
+        return known
+
+    def _load(self, board_id: int) -> KnownPostings | None:
+        seen_key, validators_key = self._keys(board_id)
+        pipe = self.client.pipeline(transaction=False)
+        pipe.hgetall(seen_key)
+        pipe.get(validators_key)
+        entries, validators = pipe.execute()
+        if not entries and validators is None:
+            return None
+        seen: dict[str, SeenPosting] = {}
+        for field_name, value in (entries or {}).items():
+            try:
+                item = json.loads(_text(value))
+            except ValueError:
+                continue
+            if isinstance(item, dict):
+                seen[_text(field_name)] = SeenPosting(
+                    version=item.get("v") if isinstance(item.get("v"), str) else None,
+                    content_hash=item.get("h") if isinstance(item.get("h"), str) else None,
+                )
+        meta: dict[str, Any] = {}
+        if validators is not None:
+            try:
+                loaded = json.loads(_text(validators))
+            except ValueError:
+                loaded = {}
+            meta = loaded if isinstance(loaded, dict) else {}
+        return KnownPostings(
+            etag=meta.get("etag") if isinstance(meta.get("etag"), str) else None,
+            last_modified=(
+                meta.get("last_modified") if isinstance(meta.get("last_modified"), str) else None
+            ),
+            seen=seen,
+        )
+
+    async def save(self, board_id: int, known: KnownPostings) -> None:
+        await self._call(self._save, board_id, known)
+
+    def _save(self, board_id: int, known: KnownPostings) -> None:
+        seen_key, validators_key = self._keys(board_id)
+        pipe = self.client.pipeline(transaction=True)
+        pipe.delete(seen_key)
+        if known.seen:
+            pipe.hset(
+                seen_key,
+                mapping={
+                    key: json.dumps({"v": item.version, "h": item.content_hash})
+                    for key, item in known.seen.items()
+                },
+            )
+            pipe.expire(seen_key, self.ttl_seconds)
+        pipe.set(
+            validators_key,
+            json.dumps({"etag": known.etag, "last_modified": known.last_modified}),
+            ex=self.ttl_seconds,
+        )
+        pipe.execute()
+
+    async def forget(self, board_id: int) -> None:
+        await self._call(self.client.delete, *self._keys(board_id))
+
+
+def _text(value: Any) -> str:
+    return value.decode() if isinstance(value, bytes) else str(value)
+
+
 def local_discovery_state(
     *, overrides: Mapping[str, float] | None = None, burst: int = DEFAULT_BURST
 ) -> DiscoveryState:
@@ -404,11 +513,13 @@ def redis_discovery_state(
         lock=RedisBoardLock(client, prefix),
         pacer=RedisHostPacer(client, prefix, overrides=overrides, burst=burst),
         kind="redis",
+        seen=RedisSeenSets(client, prefix),
     )
 
 
 __all__ = [
     "DEFAULT_BURST",
+    "DEFAULT_SEEN_TTL_SECONDS",
     "DEFAULT_PREFIX",
     "BoardLock",
     "CrawlQueue",
@@ -419,6 +530,8 @@ __all__ = [
     "RedisBoardLock",
     "RedisCrawlQueue",
     "RedisHostPacer",
+    "RedisSeenSets",
+    "SeenSets",
     "local_discovery_state",
     "redis_discovery_state",
 ]

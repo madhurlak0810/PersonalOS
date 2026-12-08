@@ -366,6 +366,7 @@ class Settings(BaseSettings):
     retention_email_content_days: int = 30
     retention_drafts_days: int = 180
     retention_retired_evidence_days: int = 30
+    retention_closed_postings_days: int = 30
 
     # Credentials. These name *where* secrets are, never the secrets: refresh
     # tokens, API keys and the OAuth client secret live in the OS keychain

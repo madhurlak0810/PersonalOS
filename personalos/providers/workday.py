@@ -34,7 +34,7 @@ from typing import Any
 
 import httpx
 
-from personalos.domain.discovery import BoardListing
+from personalos.domain.discovery import BoardListing, KnownPostings, version_of
 from personalos.domain.job_boards import CrawlRecorder, CrawlStatus
 from personalos.domain.job_search import RawPosting, SearchProfile
 from personalos.providers.base import ProviderUnavailable, record_crawl
@@ -206,6 +206,13 @@ class WorkdayProvider:
         }
 
 
+#: Most known postings one crawl re-checks one by one when its searches did
+#: not list them. Searches are capped and shaped by the profiles' queries, so
+#: a posting they miss may simply not have matched; the detail request is
+#: what says whether it was taken down.
+DEFAULT_MAX_RECHECKS = 20
+
+
 async def list_site(
     http: ProviderHttp,
     key: str,
@@ -214,36 +221,107 @@ async def list_site(
     queries: Sequence[str] = (),
     max_pages: int = DEFAULT_MAX_PAGES,
     max_details: int = DEFAULT_MAX_DETAILS,
+    known: KnownPostings | None = None,
+    max_rechecks: int = DEFAULT_MAX_RECHECKS,
 ) -> BoardListing:
     """The postings one career site's searches find, up to the caps, unfiltered.
 
-    Each query reads at most `max_pages` pages; the site gives at most
-    `max_details` postings in all, since each costs its own request. No
-    queries is one empty search: the site's newest postings. A posting that
-    fails to load is skipped; the search failing raises `ProviderUnavailable`.
+    Each query reads at most `max_pages` pages. Search results carry no
+    description, so each posting costs a detail request -- but only a posting
+    that is new, or whose search entry changed since the last crawl
+    (`known`), and at most `max_details` of them. No queries is one empty
+    search: the site's newest postings. A posting that fails to load is
+    skipped; the search failing raises `ProviderUnavailable`.
+
+    The listing is `complete` only when one empty search was read to its
+    end. Otherwise a known posting the searches did not list is re-checked
+    (up to `max_rechecks`): listed again if it is still up, `gone` if it was
+    taken down, and left alone if it could not be checked.
     """
     if max_pages < 1 or max_details < 1:
         raise ValueError("max_pages and max_details must be at least 1")
     site = WorkdaySite(key)
     texts = unique([query.strip() for query in queries]) or [""]
-    paths = await _search_paths(http, site, texts, max_pages)
+    entries, truncated = await _search_entries(http, site, texts, max_pages)
+    listed: dict[str, str | None] = {}
     postings: list[RawPosting] = []
-    for path in paths[:max_details]:
+    details = 0
+    for path, entry in entries.items():
+        source_job_id = f"{site.key}:{path}"
+        version = _entry_version(entry)
+        if known is not None and known.version(source_job_id) == version:
+            listed[source_job_id] = version
+            continue
+        if details >= max_details:
+            continue  # over the budget: not fetched, so not counted as seen either
+        details += 1
         try:
             payload = await _payload(http, site, company, path)
         except ProviderUnavailable:
             logger.warning("workday posting '%s%s' failed to load", site.key, path)
+            listed[source_job_id] = None
             continue
         if payload is not None:
+            listed[source_job_id] = version
             postings.append(RawPosting(provider=WorkdayProvider.name, payload=payload))
-    return BoardListing(CrawlStatus.OK, tuple(postings))
+
+    complete = texts == [""] and not truncated
+    gone: list[str] = []
+    if not complete and known is not None:
+        gone = await _recheck(http, site, company, known, listed, max_rechecks)
+    return BoardListing(
+        CrawlStatus.OK, tuple(postings), listed=listed, complete=complete, gone=tuple(gone)
+    )
+
+
+async def _recheck(
+    http: ProviderHttp,
+    site: WorkdaySite,
+    company: str,
+    known: KnownPostings,
+    listed: dict[str, str | None],
+    max_rechecks: int,
+) -> list[str]:
+    """Re-check known postings the searches did not list, one detail request each.
+
+    One still up is added to `listed` (at its known version); one taken down
+    is returned as gone; one that could not be checked is neither.
+    """
+    prefix = f"{site.key}:"
+    unlisted = [key for key in known.seen if key.startswith(prefix) and key not in listed]
+    gone: list[str] = []
+    for source_job_id in unlisted[:max_rechecks]:
+        path = source_job_id.removeprefix(prefix)
+        if not _valid_path(path):
+            continue
+        try:
+            payload = await _payload(http, site, company, path)
+        except ProviderUnavailable:
+            continue
+        if payload is None:
+            gone.append(source_job_id)
+        else:
+            listed[source_job_id] = known.version(source_job_id)
+    return gone
 
 
 async def _search_paths(
     http: ProviderHttp, site: WorkdaySite, queries: Sequence[str], max_pages: int
 ) -> list[str]:
     """Every posting path the queries find, first occurrence kept, in order."""
-    paths: list[str] = []
+    entries, _ = await _search_entries(http, site, queries, max_pages)
+    return list(entries)
+
+
+async def _search_entries(
+    http: ProviderHttp, site: WorkdaySite, queries: Sequence[str], max_pages: int
+) -> tuple[dict[str, Mapping[str, Any]], bool]:
+    """Every posting the queries find, by path, first occurrence kept, in order.
+
+    Also says whether any query stopped at `max_pages` with more left to read.
+    """
+    entries: dict[str, Mapping[str, Any]] = {}
+    truncated = False
     for query in queries:
         for page in range(max_pages):
             offset = page * PAGE_SIZE
@@ -260,13 +338,25 @@ async def _search_paths(
             )
             found = items(body.get("jobPostings"))
             for job in found:
-                path = text(mapping(job).get("externalPath"))
+                job = mapping(job)
+                path = text(job.get("externalPath"))
                 if path and _valid_path(path):
-                    paths.append(path)
+                    entries.setdefault(path, job)
             total = number(body.get("total"))
             if len(found) < PAGE_SIZE or (total is not None and offset + PAGE_SIZE >= total):
                 break
-    return unique(paths)
+        else:
+            truncated = True
+    return entries, truncated
+
+
+def _entry_version(entry: Mapping[str, Any]) -> str:
+    """A search entry's version: a digest of it, minus `postedOn`.
+
+    `postedOn` is relative ("Posted 3 Days Ago") and moves every day on its
+    own; anything else in the entry moving is the posting changing.
+    """
+    return version_of({key: value for key, value in entry.items() if key != "postedOn"})
 
 
 async def _payload(

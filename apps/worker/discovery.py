@@ -17,6 +17,20 @@ fetching them all. Now the worker keeps the catalog current on its own:
   -- requirement extraction included -- writes them to the catalog, and
   records how the board answered.
 
+**Incremental.** Each crawl starts from the board's seen-set
+(`KnownPostings`: every posting's version and content hash, and the list's
+`ETag` / `Last-Modified`), kept in Redis and mirrored in Postgres. The list
+request is conditional, and only postings that are new or whose version
+moved are fetched (a Greenhouse or Workday detail request each), normalized
+and written; the rest are only marked seen. A board that did not change
+costs one list request.
+
+**Lifecycle.** After a successful crawl the catalog reconciles the listing
+(`SqlPostingCatalog.reconcile`): what was listed is seen (and reopened if it
+was closed); an open posting missing from `CLOSE_AFTER_MISSED_CRAWLS`
+successful crawls in a row is closed. A failed crawl reconciles nothing, so
+it never closes a posting. Each change stages its `posting.*` event.
+
 **Discovery never acts.** It reads boards and writes `job_postings` and
 `job_boards`; it holds no action executor, proposes no `ActionIntent` and
 starts no workflow. Applying is a Job Search run, through its approval
@@ -33,7 +47,7 @@ the queue from Postgres.
 import asyncio
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
@@ -41,6 +55,7 @@ from apps.worker.discovery_state import (
     BoardLock,
     CrawlQueue,
     DiscoveryState,
+    SeenSets,
     local_discovery_state,
     redis_discovery_state,
 )
@@ -51,7 +66,10 @@ from personalos.domain.discovery import (
     DEFAULT_SCHEDULE,
     DEFAULT_SWEEP_SECONDS,
     BoardLister,
+    BoardListing,
     CrawlSchedule,
+    KnownPostings,
+    SeenPosting,
     next_crawl_at,
 )
 from personalos.domain.job_boards import BoardProvider, CrawlStatus, JobBoard
@@ -77,17 +95,25 @@ class BoardStore(Protocol):
         *,
         now: datetime,
         posting_count: int | None = None,
+        etag: str | None = None,
+        last_modified: str | None = None,
     ) -> None: ...
 
     def release_crawl(self, board_id: int, *, claimed_at: datetime) -> None: ...
 
 
 class PostingWriter(Protocol):
-    """Where a crawl's postings go: `SqlPostingCatalog.observe`."""
+    """Where a crawl's postings go, and what it starts from: `SqlPostingCatalog`."""
 
     async def observe(
         self, postings: Sequence[NormalizedPosting], *, seen_at: datetime
     ) -> Sequence[PersistedPosting]: ...
+
+    async def reconcile(
+        self, source: str, board: str, listing: BoardListing, *, seen_at: datetime
+    ) -> Any: ...
+
+    async def known(self, source: str, board: str) -> KnownPostings: ...
 
 
 class DiscoverySweep:
@@ -135,8 +161,14 @@ class CrawlOutcome:
     board_id: int
     outcome: str
     status: CrawlStatus | None = None
+    #: Postings fetched and written: new or changed since the last crawl.
     postings: int = 0
     created: int = 0
+    changed: int = 0
+    #: Postings the board listed, fetched or not.
+    listed: int = 0
+    closed: int = 0
+    reopened: int = 0
     error: str | None = None
 
 
@@ -159,8 +191,13 @@ class CrawlLoop:
         max_postings_per_board: int = DEFAULT_MAX_POSTINGS_PER_BOARD,
         idle_seconds: float = 1.0,
         clock: Callable[[], datetime] = datetime.utcnow,
+        seen_sets: SeenSets | None = None,
     ):
-        """Wire the crawl. `queries` gives the search texts a Workday board is crawled with."""
+        """Wire the crawl. `queries` gives the search texts a Workday board is crawled with.
+
+        `seen_sets` keeps each board's seen-set between crawls (Redis);
+        without it each crawl reads it from Postgres.
+        """
         if concurrency < 1:
             raise ValueError("concurrency must be at least 1")
         if max_postings_per_board < 1:
@@ -178,6 +215,7 @@ class CrawlLoop:
         self.max_postings_per_board = max_postings_per_board
         self.idle_seconds = idle_seconds
         self.clock = clock
+        self.seen_sets = seen_sets
 
     async def run(self, stop: asyncio.Event) -> None:
         """Crawl until `stop` is set, `concurrency` boards at a time."""
@@ -258,8 +296,9 @@ class CrawlLoop:
         queries: Sequence[str] = ()
         if board.provider is BoardProvider.WORKDAY:
             queries = await asyncio.to_thread(self.queries)
+        known = await self._known(board)
         try:
-            listing = await self.lister.list_board(board, queries=queries)
+            listing = await self.lister.list_board(board, queries=queries, known=known)
         except Exception as exc:  # noqa: BLE001 - a board that cannot be read is a failed crawl
             logger.warning(
                 "discovery: %s board %s could not be read: %s",
@@ -267,10 +306,17 @@ class CrawlLoop:
                 board.token,
                 exc,
             )
+            # Nothing is reconciled: a failed crawl never closes a posting.
             await asyncio.to_thread(
                 self.store.finish_crawl, board.id, CrawlStatus.FAILED, now=claimed_at
             )
             return CrawlOutcome(board.id, FAILED, CrawlStatus.FAILED, error=str(exc))
+
+        if listing.status is not CrawlStatus.OK:
+            await asyncio.to_thread(
+                self.store.finish_crawl, board.id, listing.status, now=claimed_at
+            )
+            return CrawlOutcome(board.id, CRAWLED, listing.status)
 
         raws = listing.postings[: self.max_postings_per_board]
         if len(listing.postings) > len(raws):
@@ -282,15 +328,24 @@ class CrawlLoop:
                 board.token,
             )
         normalized = [
-            posting for posting in (self.normalizer.normalize(raw) for raw in raws) if posting
+            posting.model_copy(update={"board": board.token})
+            for posting in (self.normalizer.normalize(raw) for raw in raws)
+            if posting
         ]
         persisted = await self.catalog.observe(normalized, seen_at=claimed_at)
+        listing = _unfetched_unversioned(listing, normalized)
+        result = await self.catalog.reconcile(
+            board.provider.value, board.token, listing, seen_at=claimed_at
+        )
+        await self._save_known(board, known, listing, normalized, result)
         await asyncio.to_thread(
             self.store.finish_crawl,
             board.id,
             listing.status,
             now=claimed_at,
             posting_count=listing.posting_count,
+            etag=listing.etag,
+            last_modified=listing.last_modified,
         )
         return CrawlOutcome(
             board.id,
@@ -298,7 +353,108 @@ class CrawlLoop:
             listing.status,
             postings=len(normalized),
             created=sum(1 for item in persisted if item.created),
+            changed=sum(1 for item in persisted if item.changed),
+            listed=getattr(result, "seen", 0),
+            closed=len(getattr(result, "closed", ())),
+            reopened=len(getattr(result, "reopened", ()))
+            + sum(1 for item in persisted if item.reopened),
         )
+
+    async def _known(self, board: JobBoard) -> KnownPostings:
+        """The board's seen-set: from Redis when it has one, else from its Postgres mirror."""
+        if self.seen_sets is not None:
+            try:
+                cached = await self.seen_sets.load(board.id)
+            except Exception:  # noqa: BLE001 - Redis is a cache here; Postgres has it all
+                logger.warning(
+                    "discovery: seen-set of board %s unreadable", board.id, exc_info=True
+                )
+                cached = None
+            if cached is not None:
+                return cached
+        return await self.catalog.known(board.provider.value, board.token)
+
+    async def _save_known(
+        self,
+        board: JobBoard,
+        known: KnownPostings,
+        listing: BoardListing,
+        written: Sequence[NormalizedPosting],
+        result: Any,
+    ) -> None:
+        """Keep what this crawl saw as the board's seen-set for the next one (Redis only)."""
+        if self.seen_sets is None:
+            return
+        updated = next_known(known, listing, written, unknown=getattr(result, "unknown", ()))
+        try:
+            await self.seen_sets.save(board.id, updated)
+        except Exception:  # noqa: BLE001 - the next crawl rebuilds it from Postgres
+            logger.warning("discovery: seen-set of board %s not saved", board.id, exc_info=True)
+            try:
+                await self.seen_sets.forget(board.id)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def next_known(
+    known: KnownPostings,
+    listing: BoardListing,
+    written: Sequence[NormalizedPosting],
+    *,
+    unknown: Sequence[str] = (),
+) -> KnownPostings:
+    """The seen-set the next crawl of the board starts from, after this one.
+
+    Every listed posting at its listed version, with the content hash of
+    what was written for it (or what was known). Left out, so the next crawl
+    fetches them: a posting with no row behind it (`unknown`), and one listed
+    without a version that was not known before. A posting an incomplete
+    listing did not list, and did not find gone, stays as it was known.
+    """
+    if listing.not_modified:
+        return replace(known, etag=listing.etag, last_modified=listing.last_modified)
+    hashes = {posting.source_job_id: posting.content_hash for posting in written}
+    skip = set(unknown)
+    listed = listing.listed_versions()
+    seen: dict[str, SeenPosting] = {}
+    for source_job_id, version in listed.items():
+        previous = known.seen.get(source_job_id)
+        if source_job_id in skip:
+            continue
+        if version is None:
+            if previous is not None:
+                seen[source_job_id] = previous
+            continue
+        content_hash = hashes.get(source_job_id) or (previous.content_hash if previous else None)
+        seen[source_job_id] = SeenPosting(version=version, content_hash=content_hash)
+    if not listing.complete:
+        gone = set(listing.gone)
+        for source_job_id, previous in known.seen.items():
+            if source_job_id not in listed and source_job_id not in gone:
+                seen.setdefault(source_job_id, previous)
+    return KnownPostings(etag=listing.etag, last_modified=listing.last_modified, seen=seen)
+
+
+def _unfetched_unversioned(
+    listing: BoardListing, written: Sequence[NormalizedPosting]
+) -> BoardListing:
+    """The listing, with no version for a posting it returned that was not written.
+
+    A posting over `max_postings_per_board`, or one the normalizer dropped,
+    was listed but not stored: it is seen, and recording its version would
+    keep the next crawl from fetching it.
+    """
+    written_ids = {posting.source_job_id for posting in written}
+    dropped = {
+        str(raw.payload.get("id")) for raw in listing.postings if raw.payload.get("id") is not None
+    } - written_ids
+    if not dropped:
+        return listing
+    listed = listing.listed_versions()
+    for source_job_id in dropped:
+        if source_job_id in listed:
+            listed[source_job_id] = None
+    return replace(listing, listed=listed)
 
 
 @dataclass(frozen=True)
@@ -369,6 +525,7 @@ def build_discovery(
         store=store,
         queue=state.queue,
         lock=state.lock,
+        seen_sets=state.seen,
         lister=lister,
         catalog=build_posting_catalog(session_factory),
         normalizer=DictPostingNormalizer(),
@@ -396,5 +553,6 @@ __all__ = [
     "DiscoverySweep",
     "build_discovery",
     "build_discovery_state",
+    "next_known",
     "schedule_from_settings",
 ]

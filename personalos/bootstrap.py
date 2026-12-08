@@ -2178,6 +2178,7 @@ def retention_policy_from_settings() -> RetentionPolicy:
             RetentionClass.EMAIL_CONTENT: settings.retention_email_content_days,
             RetentionClass.DRAFTS: settings.retention_drafts_days,
             RetentionClass.RETIRED_EVIDENCE: settings.retention_retired_evidence_days,
+            RetentionClass.CLOSED_POSTINGS: settings.retention_closed_postings_days,
         }
     )
 
