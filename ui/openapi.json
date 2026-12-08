@@ -1266,6 +1266,46 @@
         "title": "CheckpointCondition",
         "type": "object"
       },
+      "CitedEvidence": {
+        "additionalProperties": false,
+        "description": "One evidence chunk a match cites, as the candidate's own listing shows it.",
+        "properties": {
+          "evidence_id": {
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "excerpt": {
+            "title": "Excerpt",
+            "type": "string"
+          },
+          "retired": {
+            "default": false,
+            "title": "Retired",
+            "type": "boolean"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Ref"
+          },
+          "source_type": {
+            "$ref": "#/components/schemas/EvidenceSourceType"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "source_type",
+          "excerpt"
+        ],
+        "title": "CitedEvidence",
+        "type": "object"
+      },
       "Commitment": {
         "additionalProperties": false,
         "description": "A commitment tied to the message it was read out of.",
@@ -2726,7 +2766,7 @@
       },
       "JobMatch": {
         "additionalProperties": false,
-        "description": "The scored, explained verdict on one posting for one candidate.\n\n`components` and `weights` are the arithmetic behind `weighted_score`;\n`constraints` is what may then have lowered it to `score`. The validator\nholds the two together, so a match that claims a high score past a failed\nhard constraint cannot be constructed at all.",
+        "description": "The scored, explained verdict on one posting for one candidate.\n\n`components` and `weights` are the arithmetic behind `weighted_score`;\n`constraints` is what may then have lowered it to `score`. The validator\nholds the two together, so a match that claims a high score past a failed\nhard constraint cannot be constructed at all.\n\n`similarity_evidence` names the chunks behind the `similarity` component\nwhen it is one of `components`; empty otherwise.",
         "properties": {
           "components": {
             "additionalProperties": {
@@ -2787,6 +2827,14 @@
             "minimum": 0.0,
             "title": "Score",
             "type": "number"
+          },
+          "similarity_evidence": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SimilarEvidence"
+            },
+            "title": "Similarity Evidence",
+            "type": "array"
           },
           "tailoring_suggestions": {
             "default": [],
@@ -3101,6 +3149,15 @@
         ],
         "title": "LinkedToolExecution",
         "type": "object"
+      },
+      "MatchState": {
+        "description": "Whether a match's posting is still listed.",
+        "enum": [
+          "open",
+          "closed"
+        ],
+        "title": "MatchState",
+        "type": "string"
       },
       "MatchStrength": {
         "description": "How well a cited piece of evidence supports a requirement.",
@@ -3467,6 +3524,235 @@
         ],
         "title": "PendingCheckpointStatus",
         "type": "string"
+      },
+      "PostingMatch": {
+        "additionalProperties": false,
+        "description": "One current match: the posting, its verdict, and what it rests on.",
+        "properties": {
+          "board": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Board"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "company": {
+            "title": "Company",
+            "type": "string"
+          },
+          "components": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Components",
+            "type": "object"
+          },
+          "content_version": {
+            "title": "Content Version",
+            "type": "integer"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CitedEvidence"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "evidence_version": {
+            "title": "Evidence Version",
+            "type": "string"
+          },
+          "job_posting_id": {
+            "format": "uuid",
+            "title": "Job Posting Id",
+            "type": "string"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "match_id": {
+            "format": "uuid",
+            "title": "Match Id",
+            "type": "string"
+          },
+          "matched_requirements": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MatchedRequirement"
+            },
+            "title": "Matched Requirements",
+            "type": "array"
+          },
+          "missing_requirements": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MissingRequirement"
+            },
+            "title": "Missing Requirements",
+            "type": "array"
+          },
+          "profile_version": {
+            "title": "Profile Version",
+            "type": "integer"
+          },
+          "reasons": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "recommendation": {
+            "$ref": "#/components/schemas/Recommendation"
+          },
+          "risks": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Risks",
+            "type": "array"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "scored_at": {
+            "format": "date-time",
+            "title": "Scored At",
+            "type": "string"
+          },
+          "scorer_version": {
+            "title": "Scorer Version",
+            "type": "string"
+          },
+          "similarity_evidence": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SimilarEvidence"
+            },
+            "title": "Similarity Evidence",
+            "type": "array"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/MatchState"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "weights": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Weights",
+            "type": "object"
+          }
+        },
+        "required": [
+          "match_id",
+          "job_posting_id",
+          "title",
+          "company",
+          "source",
+          "score",
+          "recommendation",
+          "components",
+          "weights",
+          "state",
+          "profile_version",
+          "evidence_version",
+          "scorer_version",
+          "content_version",
+          "scored_at"
+        ],
+        "title": "PostingMatch",
+        "type": "object"
+      },
+      "PostingMatchPage": {
+        "additionalProperties": false,
+        "description": "One page of the candidate's current matches, best first.",
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/PostingMatch"
+            },
+            "title": "Matches",
+            "type": "array"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "matches",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "PostingMatchPage",
+        "type": "object"
       },
       "Recommendation": {
         "description": "What the run advises doing with one posting.",
@@ -3881,6 +4167,32 @@
           "score"
         ],
         "title": "ShortlistItem",
+        "type": "object"
+      },
+      "SimilarEvidence": {
+        "additionalProperties": false,
+        "description": "One of the candidate's evidence chunks nearest a posting, by embedding.\n\nWhat drove the similarity component of a match: the chunk's id (a key\ninto `evidence_chunks`, like every other citation) and its cosine\nsimilarity to the posting's embedding.",
+        "properties": {
+          "evidence_id": {
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "evidence_type": {
+            "$ref": "#/components/schemas/EvidenceSourceType"
+          },
+          "similarity": {
+            "maximum": 1.0,
+            "minimum": -1.0,
+            "title": "Similarity",
+            "type": "number"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "evidence_type",
+          "similarity"
+        ],
+        "title": "SimilarEvidence",
         "type": "object"
       },
       "StatusChange": {
@@ -6333,6 +6645,156 @@
         "summary": "Revoke Google",
         "tags": [
           "integrations"
+        ]
+      }
+    },
+    "/v1/postings/matches": {
+      "get": {
+        "description": "The caller's current matches, with the evidence each cites and what each is missing.",
+        "operationId": "list_posting_matches_v1_postings_matches_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "recommendation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/components/schemas/Recommendation"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Recommendation"
+            }
+          },
+          {
+            "in": "query",
+            "name": "board",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Board"
+            }
+          },
+          {
+            "in": "query",
+            "name": "company",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Company"
+            }
+          },
+          {
+            "description": "Scored at or after this time.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Scored at or after this time.",
+              "title": "Since"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/MatchState"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostingMatchPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Posting Matches",
+        "tags": [
+          "postings"
         ]
       }
     },

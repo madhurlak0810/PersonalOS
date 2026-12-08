@@ -57,6 +57,7 @@ EXPECTED_TABLES = {
     "credentials",
     "documents",
     "job_boards",
+    "posting_matches",
 }
 
 

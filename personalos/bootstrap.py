@@ -10,7 +10,7 @@ See ``docs/ARCHITECTURE_BOUNDARIES.md``.
 
 import logging
 from collections.abc import Callable, Iterable, Mapping
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -35,7 +35,7 @@ from personalos.domain.job_boards import (
     SeedReport,
     env_board_seeds,
 )
-from personalos.domain.job_search import ActionKind
+from personalos.domain.job_search import ActionKind, NormalizedPosting, RawPosting
 from personalos.domain.mailbox import MailboxScope
 from personalos.domain.models import ToolAuthorization
 from personalos.domain.outbound_email import EMAIL_ACTION_KINDS
@@ -85,7 +85,11 @@ from personalos.graphs.communications import (
 )
 from personalos.graphs.communications import requester as communications_requester
 from personalos.graphs.file_task import FileTaskGraph, FileTaskSubgraphRunner
-from personalos.graphs.job_search import JobSearchSubgraphRunner
+from personalos.graphs.job_search import (
+    DictPostingNormalizer,
+    JobSearchSubgraphRunner,
+    hard_filter_reason,
+)
 from personalos.mcp.adapter import Authorizer, MCPToolInvoker
 from personalos.mcp.base import MCPServer
 from personalos.mcp.manager import MCPServerManager, get_mcp_manager
@@ -140,6 +144,7 @@ from personalos.persistence.pending_checkpoints import (
     StorePendingCheckpointScheduler,
 )
 from personalos.persistence.policy_log import SqlPolicyDecisionLog
+from personalos.persistence.posting_matches import SqlPostingMatchStore, SqlPostingVectors
 from personalos.persistence.purge import DataPurger
 from personalos.persistence.recruiter_events import SqlRecruiterEventStore
 from personalos.persistence.reembedding import SqlReembedStore
@@ -171,7 +176,17 @@ from personalos.retrieval.artifact_prep import (
     retrieval_query,
 )
 from personalos.retrieval.evidence_ingestion import ResumeIngestor
-from personalos.retrieval.job_matching import HybridJobMatcher, ScoringConfig, SemanticAssessor
+from personalos.retrieval.job_matching import (
+    EvidenceSimilarity,
+    HybridJobMatcher,
+    ScoringConfig,
+    SemanticAssessor,
+)
+from personalos.retrieval.posting_matches import (
+    CatalogEvidenceSimilarity,
+    MatchTracker,
+    TrackedMatchScorer,
+)
 from personalos.retrieval.reembedding import Reembedder
 from personalos.retrieval.reply_drafting import (
     EvidenceReplyGrounding,
@@ -549,16 +564,113 @@ def build_job_matcher(
     assessor: SemanticAssessor,
     session_factory=SessionLocal,
     config: ScoringConfig | None = None,
+    *,
+    similarity: EvidenceSimilarity | None = None,
 ) -> HybridJobMatcher:
     """Build the matcher a `JobSearchGraph` takes as both `scorer` and `evidence_checker`.
 
     `assessor` is required rather than defaulted so that which model reads
     posting text is chosen where the graph is assembled; pass
     `build_model_gateway().semantic_assessor()` for the configured model.
+    `similarity`, when given, scores postings against evidence by embedding
+    whenever the assessor is unavailable (`build_match_similarity`).
     """
     return HybridJobMatcher(
-        evidence_source=SqlEvidenceSource(session_factory), assessor=assessor, config=config
+        evidence_source=SqlEvidenceSource(session_factory),
+        assessor=assessor,
+        config=config,
+        similarity=similarity,
     )
+
+
+def build_match_similarity(
+    session_factory=SessionLocal, *, embedder: Embedder | None = None
+) -> CatalogEvidenceSimilarity | None:
+    """The matcher's similarity feature over the configured embedder, or None without one.
+
+    The embedder must be the one evidence was ingested with (`build_embedder`).
+    A hosted embedder is refused while `CLOUD_INFERENCE_ALLOWED` is false --
+    by the gateway, and again here -- and matching then runs without
+    similarity rather than not at all.
+    """
+    try:
+        embedder = embedder or build_embedder()
+    except Exception as exc:  # noqa: BLE001 - an unusable embedder only costs the feature
+        logger.info("match similarity is off: %s", exc)
+        return None
+    if embedder is None:
+        return None
+    try:
+        return CatalogEvidenceSimilarity(
+            embedder,
+            SqlPostingVectors(session_factory),
+            cloud_inference_allowed=settings.cloud_inference_allowed,
+        )
+    except PermissionError as exc:
+        logger.info("match similarity is off: %s", exc)
+        return None
+
+
+def build_tracked_job_matcher(
+    session_factory=SessionLocal,
+    *,
+    gateway: ModelGateway | None = None,
+    embedder: Embedder | None = None,
+    config: ScoringConfig | None = None,
+) -> HybridJobMatcher:
+    """The matcher tracked alignment and the worker's Job Search runs share.
+
+    The configured assessor, and similarity over the configured embedder.
+    Both must be built this one way: a match is stored under the matcher's
+    `version`, and a run finds it only if its matcher reports the same.
+    """
+    gateway = gateway or build_model_gateway()
+    return build_job_matcher(
+        gateway.semantic_assessor(),
+        session_factory,
+        config,
+        similarity=build_match_similarity(session_factory, embedder=embedder),
+    )
+
+
+def build_posting_match_store(
+    session_factory=SessionLocal, *, clock: Callable[[], datetime] | None = None
+) -> SqlPostingMatchStore:
+    """The `posting_matches` table, for the consumer, the sweeps and the API."""
+    kwargs = {"clock": clock} if clock is not None else {}
+    return SqlPostingMatchStore(session_factory, **kwargs)
+
+
+def read_stored_posting(source: str, raw: dict) -> NormalizedPosting | None:
+    """A stored posting read back the way a Job Search run reads it (current extractor)."""
+    if not source.strip():
+        return None
+    return DictPostingNormalizer().normalize(RawPosting(provider=source, payload=dict(raw)))
+
+
+def build_match_tracker(
+    session_factory=SessionLocal,
+    *,
+    matcher: HybridJobMatcher | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> MatchTracker:
+    """Build what the match consumer and the refresh sweep score postings with."""
+    kwargs = {"clock": clock} if clock is not None else {}
+    return MatchTracker(
+        build_posting_match_store(session_factory, clock=clock),
+        matcher or build_tracked_job_matcher(session_factory),
+        read_posting=read_stored_posting,
+        hard_filter=hard_filter_reason,
+        window_days=settings.discovery_posting_window_days,
+        **kwargs,
+    )
+
+
+def build_tracked_match_scorer(
+    matcher: HybridJobMatcher, session_factory=SessionLocal
+) -> TrackedMatchScorer:
+    """A Job Search run's scorer and evidence checker, reading stored matches first."""
+    return TrackedMatchScorer(matcher, build_posting_match_store(session_factory))
 
 
 def build_artifact_packet_builder(
@@ -2264,6 +2376,12 @@ __all__ = [
     "build_artifact_packet_builder",
     "EMBEDDING_PROVIDERS",
     "build_embedder",
+    "build_match_similarity",
+    "build_match_tracker",
+    "build_posting_match_store",
+    "build_tracked_job_matcher",
+    "build_tracked_match_scorer",
+    "read_stored_posting",
     "embedding_spec_from_settings",
     "build_reembedder",
     "build_resume_ingestor",

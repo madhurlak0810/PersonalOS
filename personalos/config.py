@@ -109,6 +109,18 @@ class Settings(BaseSettings):
     # {"boards-api.greenhouse.io": 1.0}. Never faster than the adapter's own.
     discovery_host_intervals: dict[str, float] = {}
 
+    # Tracked alignment (`personalos.retrieval.posting_matches`): the worker
+    # scores each discovered or changed posting against every candidate with
+    # a profile and keeps the result in `posting_matches`, which
+    # GET /v1/postings/matches and Job Search runs read.
+    posting_matches_enabled: bool = True
+    # How often stale matches (new evidence, a new profile version, a new
+    # scorer) are re-scored, and recent postings nobody has scored yet are.
+    posting_match_refresh_seconds: float = 3600
+    # How often the `postings.matched` digest of new APPLY and MAYBE matches
+    # is staged. An event, not a message: nothing is sent anywhere.
+    posting_match_digest_seconds: float = 24 * 3600
+
     # API. Loopback by default. Every route but `/health` needs a bearer token
     # (see `apps.api.auth`); the API refuses to bind a non-loopback address
     # with API_AUTH_ENABLED=false.

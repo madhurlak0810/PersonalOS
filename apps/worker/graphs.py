@@ -11,7 +11,9 @@ Supervisor and the Job Search subgraph on the durable Postgres checkpointer
 - the persistence stores for profiles, postings, evidence, drafts, recruiter
   events, lifecycle transitions, durable waits and the outbox;
 - the embedder `EMBEDDING_PROVIDER` names, the same one `ingest-resume`
-  stores evidence vectors with;
+  stores evidence vectors with (also the matcher's similarity feature);
+- with `POSTING_MATCHES_ENABLED`, the match store as the run's scorer: a
+  posting the match consumer already scored is read back, not re-scored;
 - the job boards registered in `job_boards` (seeded from `GREENHOUSE_BOARDS`,
   `LEVER_SITES`, `ASHBY_BOARDS` and `WORKDAY_SITES`), through the gateway --
   for health checks: with `DISCOVERY_ENABLED` (the default) a run reads the
@@ -85,7 +87,6 @@ from personalos.bootstrap import (
     build_gmail_thread_reader,
     build_google_calendar,
     build_integration_health_store,
-    build_job_matcher,
     build_job_providers,
     build_model_gateway,
     build_pending_checkpoint_scheduler,
@@ -96,6 +97,8 @@ from personalos.bootstrap import (
     build_reply_drafter,
     build_search_profile_store,
     build_tool_gateway,
+    build_tracked_job_matcher,
+    build_tracked_match_scorer,
     build_workflow_lease_store,
     build_workflow_thread_registry,
 )
@@ -163,7 +166,14 @@ def default_job_search_ports(
     """
     policy = build_policy_engine(session_factory)
     models = build_model_gateway()
-    matcher = build_job_matcher(models.semantic_assessor(), session_factory)
+    # One matcher for runs and for tracked alignment, so a run finds the
+    # matches the consumer stored (they are keyed by its version).
+    matcher: Any = build_tracked_job_matcher(session_factory, gateway=models)
+    scorer: Any = (
+        build_tracked_match_scorer(matcher, session_factory)
+        if settings.posting_matches_enabled
+        else matcher
+    )
     recruiter_events = build_recruiter_event_store(session_factory)
     extractor = models.recruiter_event_extractor()
 
@@ -253,8 +263,8 @@ def default_job_search_ports(
         "providers": providers,
         "posting_catalog": build_posting_catalog(session_factory),
         "posting_source": posting_source,
-        "scorer": matcher,
-        "evidence_checker": matcher,
+        "scorer": scorer,
+        "evidence_checker": scorer,
         "packet_builder": build_artifact_packet_builder(
             writer, embedder, session_factory, policy=policy
         ),

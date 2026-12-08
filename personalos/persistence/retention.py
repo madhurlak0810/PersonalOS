@@ -60,6 +60,7 @@ from personalos.persistence.models import (
     JobPostingEmbeddingModel,
     JobPostingModel,
     MessageEmbeddingModel,
+    PostingMatchModel,
     ToolExecutionModel,
     WorkflowRunModel,
 )
@@ -316,7 +317,7 @@ class RetentionSweeper:
         }
 
     def _closed_postings(self, session: Session, cutoff: datetime, now: datetime) -> dict:
-        """Postings closed before `cutoff` that no application references, with their vectors.
+        """Postings closed before `cutoff` that no application references, with their vectors and matches.
 
         The reference check is in the query itself, so an application created
         against a posting while this pass runs keeps it: the row is no longer
@@ -335,8 +336,10 @@ class RetentionSweeper:
         vectors = delete_ids(
             session, JobPostingEmbeddingModel, JobPostingEmbeddingModel.job_posting_id, expired
         )
+        matches = delete_ids(session, PostingMatchModel, PostingMatchModel.job_posting_id, expired)
         return {
             "job_posting_embeddings": vectors,
+            "posting_matches": matches,
             "job_postings": delete_ids(session, JobPostingModel, JobPostingModel.id, expired),
         }
 

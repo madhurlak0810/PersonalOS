@@ -123,6 +123,7 @@ def test_schema_creates_all_three_tables_with_documented_shape(tmp_path):
             "embedding",
             "embedding_model",
             "embedding_version",
+            "content_hash",
             "created_at",
         } == posting_columns
         posting_unique_columns = {
