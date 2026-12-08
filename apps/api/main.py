@@ -195,6 +195,7 @@ def create_app() -> FastAPI:
         failures,
         health,
         integrations,
+        postings,
         profiles,
         workflows,
     )
@@ -219,6 +220,7 @@ def create_app() -> FastAPI:
         (evidence.router, "evidence"),
         (integrations.router, "integrations"),
         (boards.router, "boards"),
+        (postings.router, "postings"),
     ):
         app.include_router(router, prefix="/v1", tags=[tag], dependencies=authenticated)
 

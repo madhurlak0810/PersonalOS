@@ -704,6 +704,26 @@ class ConstraintResult(_Value):
         return self
 
 
+class SimilarEvidence(_Value):
+    """One of the candidate's evidence chunks nearest a posting, by embedding.
+
+    What drove the similarity component of a match: the chunk's id (a key
+    into `evidence_chunks`, like every other citation) and its cosine
+    similarity to the posting's embedding.
+    """
+
+    evidence_id: str
+    evidence_type: EvidenceSourceType
+    similarity: float = Field(ge=-1.0, le=1.0)
+
+    @field_validator("evidence_id")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise JobSearchContractError("similar evidence must cite an evidence_id")
+        return value
+
+
 class JobMatch(_Value):
     """The scored, explained verdict on one posting for one candidate.
 
@@ -711,6 +731,9 @@ class JobMatch(_Value):
     `constraints` is what may then have lowered it to `score`. The validator
     holds the two together, so a match that claims a high score past a failed
     hard constraint cannot be constructed at all.
+
+    `similarity_evidence` names the chunks behind the `similarity` component
+    when it is one of `components`; empty otherwise.
     """
 
     dedupe_key: str
@@ -727,6 +750,7 @@ class JobMatch(_Value):
     constraints: tuple[ConstraintResult, ...] = ()
     ungrounded_claims: tuple[str, ...] = ()
     reasons: tuple[str, ...] = ()
+    similarity_evidence: tuple[SimilarEvidence, ...] = ()
 
     @property
     def rejected(self) -> bool:
@@ -758,6 +782,7 @@ class JobMatch(_Value):
         """Raise unless every citation names a record in `evidence_ids`."""
         cited = [item.evidence_id for item in self.matched_requirements]
         cited += [item.evidence_id for item in self.tailoring_suggestions if item.evidence_id]
+        cited += [item.evidence_id for item in self.similarity_evidence]
         unknown = sorted({ref for ref in cited if ref not in evidence_ids})
         if unknown:
             raise JobSearchContractError(
@@ -1799,6 +1824,7 @@ __all__ = [
     "ConstraintStatus",
     "ConstraintEffect",
     "ConstraintResult",
+    "SimilarEvidence",
     "JobMatch",
     "ScoredPosting",
     "EvidenceRef",

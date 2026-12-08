@@ -50,7 +50,27 @@ export type RetryResponse = components["schemas"]["RetryResponse"];
 export type DismissResponse = components["schemas"]["DismissResponse"];
 export type IntegrationStatus = components["schemas"]["IntegrationStatus"];
 export type IntegrationHealth = components["schemas"]["IntegrationHealth"];
+export type PostingMatch = components["schemas"]["PostingMatch"];
+export type PostingMatchPage = components["schemas"]["PostingMatchPage"];
+export type Recommendation = components["schemas"]["Recommendation"];
+export type MatchState = components["schemas"]["MatchState"];
+export type CitedEvidence = components["schemas"]["CitedEvidence"];
+export type SimilarEvidence = components["schemas"]["SimilarEvidence"];
 export type { Guarded };
+
+/** `GET /v1/postings/matches` filters. `since` is an API timestamp (UTC, no offset). */
+export interface MatchQuery {
+  recommendations?: Recommendation[];
+  board?: string;
+  company?: string;
+  since?: string;
+  state?: MatchState;
+  limit?: number;
+  offset?: number;
+}
+
+/** Every `Recommendation`, best first. */
+export const RECOMMENDATIONS: readonly Recommendation[] = ["APPLY", "MAYBE", "SKIP"];
 
 /** `GET /v1/audit` filters. Times are API timestamps (UTC, no offset). */
 export interface AuditQuery {
@@ -398,6 +418,28 @@ export function createApiClient({ baseUrl, token, fetch: fetchImpl }: ApiClientO
       });
       if (data === undefined) throw toApiError(response, error);
       return withholdSecrets(data).value;
+    },
+
+    /**
+     * The caller's tracked matches, best first: each posting's verdict, the
+     * evidence it cites and what it is missing. The API scopes it to the caller.
+     */
+    async listPostingMatches(query: MatchQuery = {}): Promise<PostingMatchPage> {
+      const { data, error, response } = await client.GET("/v1/postings/matches", {
+        params: {
+          query: {
+            recommendation: query.recommendations?.length ? query.recommendations : undefined,
+            board: query.board || undefined,
+            company: query.company || undefined,
+            since: query.since || undefined,
+            state: query.state,
+            limit: query.limit,
+            offset: query.offset,
+          },
+        },
+      });
+      if (data === undefined) throw toApiError(response, error);
+      return data;
     },
 
     /** Every integration's connection and health state (Phase J health checks). */

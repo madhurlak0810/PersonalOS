@@ -1034,6 +1034,50 @@ Search runs, and retention purges those closed more than
 `RETENTION_CLOSED_POSTINGS_DAYS` ago that no application points to. Tests:
 `tests/unit/test_posting_lifecycle.py`.
 
+**Tracked alignment** (`personalos.retrieval.posting_matches`). Matches
+outlive the run: `posting_matches` holds one row per candidate, posting and
+set of inputs -- `(user_id, job_posting_id, profile_version,
+evidence_version, scorer_version)` -- with the score, components, weights,
+recommendation, covered requirements (each citing an `evidence_chunks` id),
+missing requirements, the similarity's driving chunks and `scored_at`. The
+worker's dispatcher hands `posting.discovered`, `posting.changed` and
+`posting.reopened` to `PostingMatchHandler`, an `IdempotentConsumer`, which
+runs `MatchTracker.evaluate`: for every candidate with a profile whose recall
+and hard filters the posting passes, it scores with `HybridJobMatcher` only
+when the current match was scored from other inputs, other content
+(`content_hash`) or another requirement extractor. A redelivered event is a
+no-op; `posting.closed` marks the posting's matches closed. The
+`posting_match_refresh` sweep (`POSTING_MATCH_REFRESH_SECONDS`) re-scores what
+no posting event announces -- new resume evidence (`evidence_version` is a
+digest of the candidate's active chunk ids and their embedding model), a new
+profile version, a new scorer -- once each, keeping the old rows as
+non-current history. The scorer's version is `SCORER_VERSION` plus a digest of
+its config, assessor and similarity space, so changing a weight is a new
+version, never a silent re-score.
+
+The matcher's **similarity** component is the top-k cosine (pgvector on
+Postgres) between the posting's vector -- embedded once per content with the
+same embedder as the evidence, kept in `job_posting_embeddings` with its
+`content_hash` -- and the candidate's evidence chunks. No model reads anything
+for it, and only posting text is embedded; a hosted embedder is refused while
+`CLOUD_INFERENCE_ALLOWED` is false. It takes `similarity_share` of the
+semantic weight only when the assessor is unavailable (the `rules`
+configuration), and the match names the chunks that drove it
+(`JobMatch.similarity_evidence`), each one of the candidate's own records.
+
+`GET /v1/postings/matches` lists the caller's current matches (filters:
+`recommendation`, `board`, `company`, `since`, `state`; paged), scoped by the
+caller's `ActorScope` and showing each cited chunk's source and an excerpt.
+The UI's Matches tab (`#/matches`) reads it. The `posting_match_digest` sweep
+stages one `postings.matched` event per candidate per
+`POSTING_MATCH_DIGEST_SECONDS` with the APPLY and MAYBE matches no digest has
+listed: a read, so no approval. An email digest would be an outward write and
+would need an approval rule or a standing grant; it is not built. A Job Search
+run in the worker scores through `TrackedMatchScorer`, which reads the stored
+match for its inputs and scores (and stores) only what is missing; applying
+still goes through the approval interrupt. Tests:
+`tests/unit/test_posting_matches.py`.
+
 The graph has a recruiter-response branch off the end (`handle_recruiter_response` ->
 `create_follow_up_checkpoint`), which loops an owed reply back through the same
 approval sequence. Recruiter handling and follow-up checkpoints live here
@@ -1996,6 +2040,7 @@ Settings come from the environment, then `.env` in the working directory.
 | `DISCOVERY_CONCURRENCY` / `DISCOVERY_SWEEP_SECONDS` / `DISCOVERY_LEASE_SECONDS` | `4` / `60` / `900` | Crawls per worker at once; how often due boards are queued; how long a crawl may hold a board before another worker takes it over. |
 | `DISCOVERY_JITTER_FRACTION` / `DISCOVERY_INITIAL_SPREAD_SECONDS` / `DISCOVERY_MAX_BACKOFF_SECONDS` | `0.1` / `300` / `604800` | Up to how much later than its interval a board is crawled; how soon a new board is; the longest a failing board's doubling backoff grows. |
 | `DISCOVERY_MAX_POSTINGS_PER_BOARD` / `DISCOVERY_POSTING_WINDOW_DAYS` | `2000` / `14` | Most postings one crawl of one board keeps; how recently a posting must have been listed for a run to read it. |
+| `POSTING_MATCHES_ENABLED` / `POSTING_MATCH_REFRESH_SECONDS` / `POSTING_MATCH_DIGEST_SECONDS` | `true` / `3600` / `86400` | Score each discovered or changed posting against every profile into `posting_matches` (`GET /v1/postings/matches`); how often stale matches are re-scored; how often the `postings.matched` digest event is staged (at most once per candidate per interval). |
 | `DISCOVERY_HOST_INTERVALS` | `{}` | JSON, host to seconds between requests, to hold a host slower than its adapter's own pace (never faster). |
 | `LLM_GATEWAY_CONFIG` | empty (rules) | A `ModelConfig` JSON file, such as those in `evals/model_benchmarks/configs/`. |
 | `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` | `ollama` / empty (`nomic-embed-text`) | `ollama`, `hashing` or `openai`. After a change, run `reembed`. |

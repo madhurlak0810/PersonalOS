@@ -89,6 +89,11 @@ class StructuredLLMSemanticAssessor:
         self._structured = model.with_structured_output(SemanticAssessment)
         self._model_name = model_name(model)
 
+    @property
+    def model_name(self) -> str | None:
+        """The model behind the assessment; part of `HybridJobMatcher.version`."""
+        return self._model_name
+
     async def assess(
         self,
         posting: NormalizedPosting,

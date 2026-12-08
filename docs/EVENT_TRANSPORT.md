@@ -284,7 +284,15 @@ crawl that reads the mirror from Postgres instead.
 transaction that writes the posting, with `subject_ref`
 `job_posting:<uuid>` and a payload of ids, identity, content version and
 cross-post key. They are relayed like every other outbox row; a consumer
-subscribes by type.
+subscribes by type. The worker's match consumer (`PostingMatchHandler`,
+inbox name `posting_matches`) takes all four when `POSTING_MATCHES_ENABLED`.
+
+**Match digests.** `postings.matched` (source `posting_matches`, `subject_ref`
+`user:<uuid>`) is staged once per candidate per
+`POSTING_MATCH_DIGEST_SECONDS` with the APPLY and MAYBE matches no earlier
+digest listed: match and posting ids, title, company, recommendation, score.
+No evidence text. Nothing consumes it by default; it starts no run and asks
+for no approval.
 
 **Cutting over.** Events still `pending` in the outbox when you switch to
 Redis are relayed, not lost. Switching back is safe once the broker's backlog

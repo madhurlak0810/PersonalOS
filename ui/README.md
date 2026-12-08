@@ -12,6 +12,10 @@ The operator UI: Vite, React and TypeScript. Screens, routed by the URL hash:
 - `#/workflows/{id}`: one workflow (Phase M2, M3): its live progress from
   `GET /v1/workflows/{id}/events`, its failures from `GET /v1/workflows/{id}/failures`
   with Retry and Dismiss, and its audit trail from `GET /v1/workflows/{id}/audit`.
+- `#/matches`: tracked matches from `GET /v1/postings/matches`, best first: each
+  posting's recommendation and score, the requirements it covers with the evidence
+  chunk each cites, what it is missing, and the chunks behind the similarity score.
+  Filters by recommendation, board, company, date and open or closed.
 - `#/audit`: the audit trail searched (`GET /v1/audit`) by workflow, application,
   actor, action and time range, a page at a time, newest first.
 - `#/integrations`: integration health from `GET /v1/integrations` (Phase J checks),

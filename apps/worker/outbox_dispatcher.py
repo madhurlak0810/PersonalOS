@@ -41,22 +41,28 @@ from opentelemetry.trace import SpanKind
 
 from apps.worker.event_routing import (
     APPLICATION_TRANSITION_CONSUMER,
+    POSTING_MATCH_CONSUMER,
+    POSTING_MATCH_EVENTS,
     ApplicationTransitionHandler,
     CalendarChangeHandler,
     EmailReceivedHandler,
     EventRouter,
+    PostingMatchHandler,
 )
 from personalos.bootstrap import (
     build_correlated_wait_lookup,
     build_event_consumer,
     build_idempotent_consumer,
     build_integration_health_store,
+    build_match_tracker,
+    build_posting_match_store,
     build_workflow_command_queue,
     build_workflow_thread_registry,
     register_calendar_change_thread,
     register_event_handler_thread,
     register_inbound_email_thread,
 )
+from personalos.config import settings
 from personalos.domain.errors import ProviderPermanentFailure
 from personalos.domain.event_transport import EventConsumer, FailureOutcome
 from personalos.domain.events import EventEnvelope, EventType
@@ -201,8 +207,10 @@ def build_outbox_dispatcher(
 
     `application.transition_requested` events are applied directly;
     `calendar.event_changed` queues a prep-block re-plan, and `email.received`
-    a classification of the message, each on a job-search thread of its own; every other event goes to `EventRouter`, which resumes the workflow waiting on
-    it. `start_types` names the event types that start an `event_handler` run
+    a classification of the message, each on a job-search thread of its own;
+    with `POSTING_MATCHES_ENABLED`, the catalog's `posting.*` events are
+    scored into `posting_matches` (`PostingMatchHandler`); every other event
+    goes to `EventRouter`, which resumes the workflow waiting on it. `start_types` names the event types that start an `event_handler` run
     when nothing is waiting -- empty by default, because such a run needs a
     runner wired for `event_handler` threads in the workflow-command worker,
     and starting runs nothing can execute would only fill the command queue.
@@ -225,13 +233,21 @@ def build_outbox_dispatcher(
         build_workflow_command_queue(session_factory),
         partial(register_inbound_email_thread, registry=registry),
     )
+    handlers: dict[str, EventHandler] = {
+        EventType.APPLICATION_TRANSITION_REQUESTED: transitions,
+        EventType.CALENDAR_EVENT_CHANGED: calendar_changes,
+        EventType.EMAIL_RECEIVED: inbound_email,
+    }
+    if settings.posting_matches_enabled:
+        matches = PostingMatchHandler(
+            build_idempotent_consumer(POSTING_MATCH_CONSUMER, session_factory),
+            build_match_tracker(session_factory),
+            build_posting_match_store(session_factory),
+        )
+        handlers.update(dict.fromkeys(POSTING_MATCH_EVENTS, matches))
     return OutboxDispatcher(
         build_event_consumer(session_factory),
-        {
-            EventType.APPLICATION_TRANSITION_REQUESTED: transitions,
-            EventType.CALENDAR_EVENT_CHANGED: calendar_changes,
-            EventType.EMAIL_RECEIVED: inbound_email,
-        },
+        handlers,
         default=router,
         integrations=build_integration_health_store(session_factory),
     )

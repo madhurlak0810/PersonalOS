@@ -75,7 +75,9 @@ from personalos.bootstrap import (
     build_gmail_recruiter_inbox,
     build_integration_health_store,
     build_job_search_subgraph_runner,
+    build_match_tracker,
     build_pending_checkpoint_store,
+    build_posting_match_store,
     build_retention_sweeper,
     build_worker_command_queue,
     build_workflow_thread_registry,
@@ -542,8 +544,10 @@ def build_scheduler(
     discovery: Discovery | None = None,
 ) -> Scheduler:
     """The sweeps a worker runs: follow-ups, stalled applications, approval expiry,
-    Gmail, integration health, data retention, (when enabled) backups, and
-    (given `discovery`) the sweep that queues job boards due a crawl.
+    Gmail, integration health, data retention, (when enabled) backups,
+    (given `discovery`) the sweep that queues job boards due a crawl, and
+    (with `POSTING_MATCHES_ENABLED`) the match refresh and the daily
+    `postings.matched` digest.
 
     The follow-up sweep is left out when no job search graph is wired, since a
     checkpoint it fired would have nothing to run on; the checkpoint stays
@@ -576,6 +580,7 @@ def build_scheduler(
         ),
     ]
     sweeps.extend(_data_lifecycle_sweeps(session_factory))
+    sweeps.extend(_posting_match_sweeps(session_factory, clock))
     if discovery is not None:
         sweeps.append(
             ScheduledSweep("job_discovery", settings.discovery_sweep_seconds, discovery.sweep.sweep)
@@ -653,6 +658,34 @@ def _data_lifecycle_sweeps(session_factory: Callable[[], Any]) -> list[Scheduled
             )
         )
     return sweeps
+
+
+def _posting_match_sweeps(
+    session_factory: Callable[[], Any], clock: Callable[[], datetime] | None
+) -> list[ScheduledSweep]:
+    """Tracked alignment's sweeps: re-score stale matches, and stage the daily digest.
+
+    The digest is a read -- an outbox event, no message to anyone -- so it
+    takes no approval. Its interval is also the least time between two
+    digests for one candidate, so a worker restarted mid-day does not send a
+    second one.
+    """
+    if not settings.posting_matches_enabled:
+        return []
+    store = build_posting_match_store(session_factory, clock=clock)
+    tracker = build_match_tracker(session_factory, clock=clock)
+    interval = settings.posting_match_digest_seconds
+
+    async def refresh() -> dict[str, int]:
+        return (await tracker.refresh()).as_dict()
+
+    def digest() -> int:
+        return len(store.digest(min_interval=timedelta(seconds=interval)))
+
+    return [
+        ScheduledSweep("posting_match_refresh", settings.posting_match_refresh_seconds, refresh),
+        ScheduledSweep("posting_match_digest", interval, digest),
+    ]
 
 
 def _gmail_inbox(session_factory: Callable[[], Any]) -> Any:

@@ -248,6 +248,7 @@ export function applicationDetail(overrides: Partial<ApplicationDetail> = {}): A
       constraints: [],
       tailoring_suggestions: [],
       ungrounded_claims: [],
+      similarity_evidence: [],
       matched_requirements: [
         {
           requirement: "5+ years of Python",

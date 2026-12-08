@@ -1866,6 +1866,11 @@ class JobPostingEmbeddingModel(Base):
     embedding = Column(Vector(EMBEDDING_DIMENSION), nullable=False)
     embedding_model = Column(String(100), nullable=False)
     embedding_version = Column(String(50), nullable=False, default="1")
+    #: `NormalizedPosting.content_hash` of the text the vector was embedded
+    #: from. A vector whose hash differs from the posting's is stale: the
+    #: posting changed since, and match similarity re-embeds it in place.
+    #: `NULL` for vectors stored before this was recorded.
+    content_hash = Column(String(64), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     __table_args__ = (
@@ -1925,3 +1930,74 @@ class MessageEmbeddingModel(Base):
             "embedding_version": self.embedding_version,
             "created_at": self.created_at.isoformat(),
         }
+
+
+# --- Tracked alignment --------------------------------------------------------
+
+
+class PostingMatchModel(Base):
+    """ORM model for one scored match of one posting against one candidate.
+
+    Keyed by what it was scored from -- `(user_id, job_posting_id,
+    profile_version, evidence_version, scorer_version)` -- so a match is
+    computed once per combination of inputs, and a new profile version, new
+    evidence or a new scorer is a new row rather than an overwrite of what
+    the old inputs said. A change to the posting's content (`content_hash`)
+    or to the requirement extractor re-scores the row of the same key in
+    place.
+
+    `current` marks the row a candidate sees for a posting: the newest key
+    scored. `closed_at` mirrors the posting's own when it is closed.
+    `digested_at` is when a `postings.matched` digest first listed it.
+
+    The arithmetic and the citations are kept as columns as well as in
+    `match_json` (the whole `JobMatch`): `matched_requirements` cites an
+    `evidence_chunks` id for each covered requirement, and
+    `similarity_evidence` names the chunks the similarity component came from.
+    """
+
+    __tablename__ = "posting_matches"
+
+    id = Column(GUID(), primary_key=True, default=uuid4)
+    user_id = Column(GUID(), ForeignKey("users.id"), nullable=False)
+    job_posting_id = Column(GUID(), ForeignKey("job_postings.id"), nullable=False)
+    profile_version = Column(Integer, nullable=False)
+    evidence_version = Column(String(64), nullable=False)
+    scorer_version = Column(String(100), nullable=False)
+    #: The posting content and extractor the score was computed from.
+    content_hash = Column(String(64), nullable=True)
+    content_version = Column(Integer, nullable=False, default=1)
+    extractor_version = Column(String(100), nullable=True)
+    score = Column(Float, nullable=False)
+    weighted_score = Column(Float, nullable=False)
+    recommendation = Column(String(8), nullable=False)
+    components = Column(JSON, nullable=False, default={})
+    weights = Column(JSON, nullable=False, default={})
+    matched_requirements = Column(JSON, nullable=False, default=[])
+    missing_requirements = Column(JSON, nullable=False, default=[])
+    similarity_evidence = Column(JSON, nullable=False, default=[])
+    match_json = Column(JSON, nullable=False, default={})
+    current = Column(Boolean, nullable=False, default=True)
+    closed_at = Column(DateTime, nullable=True)
+    digested_at = Column(DateTime, nullable=True)
+    scored_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "job_posting_id",
+            "profile_version",
+            "evidence_version",
+            "scorer_version",
+            name="uq_posting_matches_inputs",
+        ),
+        CheckConstraint(
+            "recommendation IN ('APPLY', 'MAYBE', 'SKIP')",
+            name="ck_posting_matches_recommendation",
+        ),
+        Index("ix_posting_matches_user_current", "user_id", "current", "recommendation"),
+        Index("ix_posting_matches_job_posting_id", "job_posting_id"),
+        Index("ix_posting_matches_user_scored_at", "user_id", "scored_at"),
+    )

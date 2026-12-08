@@ -205,7 +205,7 @@ period of `0` keeps that class forever.
 | Email content | `RETENTION_EMAIL_CONTENT_DAYS` (30) | The subject, sender and summary stored with a recruiter message, and its embedding. | The message id, thread id and classification. The message itself stays in Gmail and is fetched again by id when it is needed (J3). Commitments read out of it. |
 | Drafts | `RETENTION_DRAFTS_DAYS` (180) | Superseded resume and cover-letter versions. | The newest version of each draft. Any version whose id appears in an executed action's record, the audit trail or the outbox. Every version on an application that was submitted. Every recruiter reply (each version is a separate reply that may have been sent). |
 | Retired evidence | `RETENTION_RETIRED_EVIDENCE_DAYS` (30) | Evidence chunks a newer resume no longer contains, once no remaining draft cites them. | Active evidence. Any chunk a remaining artifact version cites. |
-| Closed postings | `RETENTION_CLOSED_POSTINGS_DAYS` (30) | Job postings closed (missing from two successful crawls of their board in a row) longer than the period, and their embeddings. | Open postings. Any posting an application points to (`applications.job_posting_id`), however long ago it closed. |
+| Closed postings | `RETENTION_CLOSED_POSTINGS_DAYS` (30) | Job postings closed (missing from two successful crawls of their board in a row) longer than the period, and their embeddings and `posting_matches` rows. | Open postings. Any posting an application points to (`applications.job_posting_id`), however long ago it closed. |
 
 Retention never removes the audit trail: `audit_events`, `policy_decisions`,
 `approvals` and `tool_executions`. It never removes an application, nor the

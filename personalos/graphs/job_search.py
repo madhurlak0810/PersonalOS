@@ -2748,6 +2748,16 @@ def _hard_filter_reason(
     return None
 
 
+def hard_filter_reason(posting: NormalizedPosting, profile: SearchProfile) -> str | None:
+    """Why `posting` fails one of `profile`'s non-negotiables, or `None` if it passes.
+
+    The rule `JobSearchGraph.hard_filter` applies, for callers that judge one
+    posting at a time (tracked alignment's `MatchTracker`).
+    """
+    excluded = {name.strip().lower() for name in profile.excluded_companies}
+    return _hard_filter_reason(posting, profile, excluded)
+
+
 def _follow_ups_for(
     application_id: UUID, responses: Sequence[RecruiterResponse], now: datetime
 ) -> list[FollowUpCheckpoint]:
@@ -3219,6 +3229,7 @@ __all__ = [
     "JobBoardProvider",
     "PostingNormalizer",
     "PostingSource",
+    "hard_filter_reason",
     "CandidateScorer",
     "EvidenceChecker",
     "ApplicationPacketBuilder",

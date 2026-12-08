@@ -521,6 +521,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/postings/matches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Posting Matches
+         * @description The caller's current matches, with the evidence each cites and what each is missing.
+         */
+        get: operations["list_posting_matches_v1_postings_matches_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/profile": {
         parameters: {
             query?: never;
@@ -1277,6 +1297,24 @@ export interface components {
             subject_id: string;
         };
         /**
+         * CitedEvidence
+         * @description One evidence chunk a match cites, as the candidate's own listing shows it.
+         */
+        CitedEvidence: {
+            /** Evidence Id */
+            evidence_id: string;
+            /** Excerpt */
+            excerpt: string;
+            /**
+             * Retired
+             * @default false
+             */
+            retired: boolean;
+            /** Source Ref */
+            source_ref?: string | null;
+            source_type: components["schemas"]["EvidenceSourceType"];
+        };
+        /**
          * Commitment
          * @description A commitment tied to the message it was read out of.
          */
@@ -1957,6 +1995,9 @@ export interface components {
          *     `constraints` is what may then have lowered it to `score`. The validator
          *     holds the two together, so a match that claims a high score past a failed
          *     hard constraint cannot be constructed at all.
+         *
+         *     `similarity_evidence` names the chunks behind the `similarity` component
+         *     when it is one of `components`; empty otherwise.
          */
         JobMatch: {
             /** Components */
@@ -1993,6 +2034,11 @@ export interface components {
             risks: string[];
             /** Score */
             score: number;
+            /**
+             * Similarity Evidence
+             * @default []
+             */
+            similarity_evidence: components["schemas"]["SimilarEvidence"][];
             /**
              * Tailoring Suggestions
              * @default []
@@ -2127,6 +2173,12 @@ export interface components {
             /** Tool Name */
             tool_name: string;
         };
+        /**
+         * MatchState
+         * @description Whether a match's posting is still listed.
+         * @enum {string}
+         */
+        MatchState: "open" | "closed";
         /**
          * MatchStrength
          * @description How well a cited piece of evidence supports a requirement.
@@ -2314,6 +2366,107 @@ export interface components {
          * @enum {string}
          */
         PendingCheckpointStatus: "pending" | "resolved" | "fired" | "expired" | "cancelled";
+        /**
+         * PostingMatch
+         * @description One current match: the posting, its verdict, and what it rests on.
+         */
+        PostingMatch: {
+            /** Board */
+            board?: string | null;
+            /** Closed At */
+            closed_at?: string | null;
+            /** Company */
+            company: string;
+            /** Components */
+            components: {
+                [key: string]: number;
+            };
+            /** Content Version */
+            content_version: number;
+            /**
+             * Evidence
+             * @default []
+             */
+            evidence: components["schemas"]["CitedEvidence"][];
+            /** Evidence Version */
+            evidence_version: string;
+            /**
+             * Job Posting Id
+             * Format: uuid
+             */
+            job_posting_id: string;
+            /** Location */
+            location?: string | null;
+            /**
+             * Match Id
+             * Format: uuid
+             */
+            match_id: string;
+            /**
+             * Matched Requirements
+             * @default []
+             */
+            matched_requirements: components["schemas"]["MatchedRequirement"][];
+            /**
+             * Missing Requirements
+             * @default []
+             */
+            missing_requirements: components["schemas"]["MissingRequirement"][];
+            /** Profile Version */
+            profile_version: number;
+            /**
+             * Reasons
+             * @default []
+             */
+            reasons: string[];
+            recommendation: components["schemas"]["Recommendation"];
+            /**
+             * Risks
+             * @default []
+             */
+            risks: string[];
+            /** Score */
+            score: number;
+            /**
+             * Scored At
+             * Format: date-time
+             */
+            scored_at: string;
+            /** Scorer Version */
+            scorer_version: string;
+            /**
+             * Similarity Evidence
+             * @default []
+             */
+            similarity_evidence: components["schemas"]["SimilarEvidence"][];
+            /** Source */
+            source: string;
+            state: components["schemas"]["MatchState"];
+            /** Title */
+            title: string;
+            /** Url */
+            url?: string | null;
+            /** Weights */
+            weights: {
+                [key: string]: number;
+            };
+        };
+        /**
+         * PostingMatchPage
+         * @description One page of the candidate's current matches, best first.
+         */
+        PostingMatchPage: {
+            /** Limit */
+            limit: number;
+            /** Matches */
+            matches: components["schemas"]["PostingMatch"][];
+            /** Next Offset */
+            next_offset?: number | null;
+            /** Offset */
+            offset: number;
+            /** Total */
+            total: number;
+        };
         /**
          * Recommendation
          * @description What the run advises doing with one posting.
@@ -2522,6 +2675,21 @@ export interface components {
             title: string;
             /** Url */
             url?: string | null;
+        };
+        /**
+         * SimilarEvidence
+         * @description One of the candidate's evidence chunks nearest a posting, by embedding.
+         *
+         *     What drove the similarity component of a match: the chunk's id (a key
+         *     into `evidence_chunks`, like every other citation) and its cosine
+         *     similarity to the posting's embedding.
+         */
+        SimilarEvidence: {
+            /** Evidence Id */
+            evidence_id: string;
+            evidence_type: components["schemas"]["EvidenceSourceType"];
+            /** Similarity */
+            similarity: number;
         };
         /**
          * StatusChange
@@ -3647,6 +3815,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GoogleRevokeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_posting_matches_v1_postings_matches_get: {
+        parameters: {
+            query?: {
+                recommendation?: components["schemas"]["Recommendation"][] | null;
+                board?: string | null;
+                company?: string | null;
+                /** @description Scored at or after this time. */
+                since?: string | null;
+                state?: components["schemas"]["MatchState"] | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PostingMatchPage"];
                 };
             };
             /** @description Validation Error */

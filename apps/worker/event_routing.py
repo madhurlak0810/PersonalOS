@@ -24,6 +24,10 @@ first run was registered finds that run rather than making another.
 an effect directly, through `IdempotentConsumer`, rather than handing off to a
 graph.
 
+`PostingMatchHandler` is another: it scores a discovered, changed or
+reopened posting against every candidate (`MatchTracker`) and writes the
+matches with its inbox row, and marks a closed posting's matches closed.
+
 `CalendarChangeHandler` routes `calendar.event_changed` -- an interview event
 moved on the calendar itself -- into a Job Search run that enters at
 `plan_interview_schedule` with `calendar_changes`, which re-plans the linked
@@ -43,6 +47,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy.orm import Session
 
+from personalos.domain.discovery import PostingEventType
 from personalos.domain.errors import ValidationFailed
 from personalos.domain.events import EventEnvelope, InvalidEventEnvelope
 from personalos.domain.mailbox import gmail_raw_ref, parse_gmail_raw_ref
@@ -52,11 +57,13 @@ from personalos.observability import tracing
 from personalos.observability.tracing import Attr
 from personalos.persistence.event_correlation import WaitingThread
 from personalos.persistence.event_inbox import Consumption, IdempotentConsumer
+from personalos.persistence.posting_matches import SqlPostingMatchStore
 from personalos.persistence.repositories import ApplicationRepository
 from personalos.persistence.workflow_commands import (
     DuplicateWorkflowCommand,
     WorkflowCommandQueue,
 )
+from personalos.retrieval.posting_matches import MatchTracker
 
 logger = logging.getLogger(__name__)
 
@@ -392,8 +399,90 @@ class ApplicationTransitionHandler:
         return application_id, status, payload.get("reason")
 
 
+#: `consumed_events.consumer` for `PostingMatchHandler`.
+POSTING_MATCH_CONSUMER = "posting_matches"
+
+#: The posting events `PostingMatchHandler` consumes.
+POSTING_MATCH_EVENTS: tuple[str, ...] = tuple(event.value for event in PostingEventType)
+
+
+class PostingMatchHandler:
+    """Keeps `posting_matches` in step with the catalog's posting events, once each.
+
+    - `posting.discovered`, `posting.changed`, `posting.reopened`: the
+      posting is scored for every candidate whose current match was scored
+      from other inputs or other content (`MatchTracker.evaluate`) -- none,
+      for a posting that did not change -- and the matches are written with
+      the event's inbox row. A reopened posting's matches are open again.
+    - `posting.closed`: every match of the posting is marked closed.
+
+    Scoring happens before the transaction (it may call a model), and is
+    skipped for an event this consumer already applied, so a redelivery
+    costs a lookup, not a model call. Two deliveries racing each other both
+    score, and only one commits (`IdempotentConsumer`): one match row.
+    """
+
+    def __init__(
+        self,
+        consumer: IdempotentConsumer,
+        tracker: MatchTracker,
+        store: SqlPostingMatchStore,
+    ):
+        """Bind the inbox the events are recorded under, the tracker and the store."""
+        self.consumer = consumer
+        self.tracker = tracker
+        self.store = store
+
+    async def __call__(self, envelope: EventEnvelope) -> Consumption:
+        """Apply one posting event, unless this consumer already has."""
+        job_posting_id = self._posting_id(envelope)
+        if self.consumer.has_consumed(envelope.dedupe_key):
+            return Consumption(applied=False)
+
+        if envelope.type == PostingEventType.CLOSED.value:
+
+            def close(session: Session, event: EventEnvelope) -> int:
+                return self.store.stage_closed(session, job_posting_id, event.occurred_at)
+
+            return self.consumer.consume(envelope, close)
+
+        outcomes = await self.tracker.evaluate(job_posting_id)
+        reopened = envelope.type == PostingEventType.REOPENED.value
+
+        def record(session: Session, event: EventEnvelope) -> int:
+            if reopened:
+                self.store.stage_reopened(session, job_posting_id)
+            for outcome in outcomes:
+                self.store.stage(session, outcome)
+            return sum(1 for outcome in outcomes if outcome.match is not None)
+
+        consumed = self.consumer.consume(envelope, record)
+        if consumed.applied and consumed.result:
+            logger.info(
+                "%s %s scored for %d candidate(s)",
+                envelope.type,
+                envelope.dedupe_key,
+                consumed.result,
+            )
+        return consumed
+
+    @staticmethod
+    def _posting_id(envelope: EventEnvelope) -> UUID:
+        try:
+            return UUID(
+                str(envelope.payload.get("job_posting_id") or envelope.subject("job_posting"))
+            )
+        except (TypeError, ValueError) as exc:
+            raise InvalidEventEnvelope(
+                f"{envelope.type} event {envelope.event_id} needs a job_posting_id: {exc}"
+            ) from exc
+
+
 __all__ = [
     "APPLICATION_TRANSITION_CONSUMER",
+    "POSTING_MATCH_CONSUMER",
+    "POSTING_MATCH_EVENTS",
+    "PostingMatchHandler",
     "ApplicationTransitionHandler",
     "CalendarChangeHandler",
     "CalendarChangeStarter",
