@@ -355,6 +355,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/evidence/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ingest Projects
+         * @description Ingest the project write-ups named in `body` as the actor's evidence.
+         */
+        post: operations["ingest_projects_v1_evidence_projects_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/failures/events": {
         parameters: {
             query?: never;
@@ -850,6 +870,32 @@ export interface components {
          * @enum {string}
          */
         ActionStatus: "RECOMMENDED" | "AWAITING_APPROVAL" | "EXECUTED" | "DENIED" | "FAILED";
+        /**
+         * AlignedProject
+         * @description One of the candidate's projects and the posting requirements it covers.
+         *
+         *     `project` is the key `personalos.domain.projects.project_key` derives from
+         *     the chunks' `source_ref`, so a project ingested from a write-up and one
+         *     listed in the resume's projects section are both reported. Every covered
+         *     requirement cites a chunk of that project; nothing here is asserted
+         *     without one.
+         */
+        AlignedProject: {
+            /**
+             * Covers
+             * @default []
+             */
+            covers: components["schemas"]["ProjectRequirement"][];
+            /** Project */
+            project: string;
+            /**
+             * Stack
+             * @default []
+             */
+            stack: string[];
+            /** Title */
+            title: string;
+        };
         /**
          * ApplicationCard
          * @description One application as the board shows it.
@@ -1778,6 +1824,16 @@ export interface components {
             source_type: components["schemas"]["EvidenceSourceType"];
         };
         /**
+         * IngestProjectsRequest
+         * @description Which write-ups to ingest: a folder, repositories, or both.
+         */
+        IngestProjectsRequest: {
+            /** Directory */
+            directory?: string | null;
+            /** Github */
+            github?: string[];
+        };
+        /**
          * IngestResumeRequest
          * @description Which file to ingest.
          */
@@ -2000,6 +2056,11 @@ export interface components {
          *     when it is one of `components`; empty otherwise.
          */
         JobMatch: {
+            /**
+             * Aligned Projects
+             * @default []
+             */
+            aligned_projects: components["schemas"]["AlignedProject"][];
             /** Components */
             components?: {
                 [key: string]: number;
@@ -2371,6 +2432,11 @@ export interface components {
          * @description One current match: the posting, its verdict, and what it rests on.
          */
         PostingMatch: {
+            /**
+             * Aligned Projects
+             * @default []
+             */
+            aligned_projects: components["schemas"]["AlignedProject"][];
             /** Board */
             board?: string | null;
             /** Closed At */
@@ -2466,6 +2532,79 @@ export interface components {
             offset: number;
             /** Total */
             total: number;
+        };
+        /**
+         * ProjectIngestion
+         * @description What ingesting one write-up did, and the project it describes.
+         */
+        ProjectIngestion: {
+            /** Project */
+            project: string;
+            result: components["schemas"]["IngestionResult"];
+            summary: components["schemas"]["ProjectSummary"];
+        };
+        /**
+         * ProjectIngestionReport
+         * @description What ingesting a folder (or a set of repositories) did.
+         */
+        ProjectIngestionReport: {
+            /**
+             * Projects
+             * @default []
+             */
+            projects: components["schemas"]["ProjectIngestion"][];
+            /**
+             * Skipped
+             * @default []
+             */
+            skipped: components["schemas"]["SkippedProject"][];
+        };
+        /**
+         * ProjectRequirement
+         * @description One posting requirement a project covers, and the project chunk that says so.
+         */
+        ProjectRequirement: {
+            /** Evidence Id */
+            evidence_id: string;
+            /** Requirement */
+            requirement: string;
+        };
+        /**
+         * ProjectStackItem
+         * @description One skill of a project's stack and the chunk that names it.
+         */
+        ProjectStackItem: {
+            /** Evidence Id */
+            evidence_id: string;
+            /** Skill */
+            skill: string;
+        };
+        /**
+         * ProjectSummary
+         * @description A project in one line: what it is called, what it is, what it is built with.
+         *
+         *     Built only from the project's own chunks (`summarize_projects`); every
+         *     field cites the chunk it was read from.
+         */
+        ProjectSummary: {
+            /**
+             * Evidence Ids
+             * @default []
+             */
+            evidence_ids: string[];
+            /** One Line */
+            one_line?: string | null;
+            /** One Line Evidence Id */
+            one_line_evidence_id?: string | null;
+            /** Project */
+            project: string;
+            /**
+             * Stack
+             * @default []
+             */
+            stack: components["schemas"]["ProjectStackItem"][];
+            /** Title */
+            title: string;
         };
         /**
          * Recommendation
@@ -2690,6 +2829,16 @@ export interface components {
             evidence_type: components["schemas"]["EvidenceSourceType"];
             /** Similarity */
             similarity: number;
+        };
+        /**
+         * SkippedProject
+         * @description A write-up in a folder that was not ingested, and why.
+         */
+        SkippedProject: {
+            /** Path */
+            path: string;
+            /** Reason */
+            reason: string;
         };
         /**
          * StatusChange
@@ -3594,6 +3743,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IngestionResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ingest_projects_v1_evidence_projects_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngestProjectsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectIngestionReport"];
                 };
             };
             /** @description Validation Error */

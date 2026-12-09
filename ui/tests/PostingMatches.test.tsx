@@ -34,6 +34,7 @@ function postingMatch(overrides: Partial<PostingMatch> = {}): PostingMatch {
     ],
     missing_requirements: [{ requirement: "kubernetes", severity: "major", note: null }],
     similarity_evidence: [{ evidence_id: BILLING_CHUNK, evidence_type: "resume", similarity: 0.41 }],
+    aligned_projects: [],
     risks: [],
     reasons: [],
     evidence: [

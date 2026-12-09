@@ -172,6 +172,42 @@
         "title": "ActionStatus",
         "type": "string"
       },
+      "AlignedProject": {
+        "additionalProperties": false,
+        "description": "One of the candidate's projects and the posting requirements it covers.\n\n`project` is the key `personalos.domain.projects.project_key` derives from\nthe chunks' `source_ref`, so a project ingested from a write-up and one\nlisted in the resume's projects section are both reported. Every covered\nrequirement cites a chunk of that project; nothing here is asserted\nwithout one.",
+        "properties": {
+          "covers": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ProjectRequirement"
+            },
+            "title": "Covers",
+            "type": "array"
+          },
+          "project": {
+            "title": "Project",
+            "type": "string"
+          },
+          "stack": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Stack",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "title"
+        ],
+        "title": "AlignedProject",
+        "type": "object"
+      },
       "ApplicationCard": {
         "additionalProperties": false,
         "description": "One application as the board shows it.",
@@ -2244,6 +2280,35 @@
         "title": "IndexedEvidence",
         "type": "object"
       },
+      "IngestProjectsRequest": {
+        "additionalProperties": false,
+        "description": "Which write-ups to ingest: a folder, repositories, or both.",
+        "properties": {
+          "directory": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Directory"
+          },
+          "github": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Github",
+            "type": "array"
+          }
+        },
+        "title": "IngestProjectsRequest",
+        "type": "object"
+      },
       "IngestResumeRequest": {
         "additionalProperties": false,
         "description": "Which file to ingest.",
@@ -2768,6 +2833,14 @@
         "additionalProperties": false,
         "description": "The scored, explained verdict on one posting for one candidate.\n\n`components` and `weights` are the arithmetic behind `weighted_score`;\n`constraints` is what may then have lowered it to `score`. The validator\nholds the two together, so a match that claims a high score past a failed\nhard constraint cannot be constructed at all.\n\n`similarity_evidence` names the chunks behind the `similarity` component\nwhen it is one of `components`; empty otherwise.",
         "properties": {
+          "aligned_projects": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AlignedProject"
+            },
+            "title": "Aligned Projects",
+            "type": "array"
+          },
           "components": {
             "additionalProperties": {
               "type": "number"
@@ -3529,6 +3602,14 @@
         "additionalProperties": false,
         "description": "One current match: the posting, its verdict, and what it rests on.",
         "properties": {
+          "aligned_projects": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AlignedProject"
+            },
+            "title": "Aligned Projects",
+            "type": "array"
+          },
           "board": {
             "anyOf": [
               {
@@ -3752,6 +3833,151 @@
           "offset"
         ],
         "title": "PostingMatchPage",
+        "type": "object"
+      },
+      "ProjectIngestion": {
+        "additionalProperties": false,
+        "description": "What ingesting one write-up did, and the project it describes.",
+        "properties": {
+          "project": {
+            "title": "Project",
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/IngestionResult"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ProjectSummary"
+          }
+        },
+        "required": [
+          "project",
+          "result",
+          "summary"
+        ],
+        "title": "ProjectIngestion",
+        "type": "object"
+      },
+      "ProjectIngestionReport": {
+        "additionalProperties": false,
+        "description": "What ingesting a folder (or a set of repositories) did.",
+        "properties": {
+          "projects": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ProjectIngestion"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "skipped": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SkippedProject"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "title": "ProjectIngestionReport",
+        "type": "object"
+      },
+      "ProjectRequirement": {
+        "additionalProperties": false,
+        "description": "One posting requirement a project covers, and the project chunk that says so.",
+        "properties": {
+          "evidence_id": {
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "requirement": {
+            "title": "Requirement",
+            "type": "string"
+          }
+        },
+        "required": [
+          "requirement",
+          "evidence_id"
+        ],
+        "title": "ProjectRequirement",
+        "type": "object"
+      },
+      "ProjectStackItem": {
+        "additionalProperties": false,
+        "description": "One skill of a project's stack and the chunk that names it.",
+        "properties": {
+          "evidence_id": {
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "skill": {
+            "title": "Skill",
+            "type": "string"
+          }
+        },
+        "required": [
+          "skill",
+          "evidence_id"
+        ],
+        "title": "ProjectStackItem",
+        "type": "object"
+      },
+      "ProjectSummary": {
+        "additionalProperties": false,
+        "description": "A project in one line: what it is called, what it is, what it is built with.\n\nBuilt only from the project's own chunks (`summarize_projects`); every\nfield cites the chunk it was read from.",
+        "properties": {
+          "evidence_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence Ids",
+            "type": "array"
+          },
+          "one_line": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "One Line"
+          },
+          "one_line_evidence_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "One Line Evidence Id"
+          },
+          "project": {
+            "title": "Project",
+            "type": "string"
+          },
+          "stack": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ProjectStackItem"
+            },
+            "title": "Stack",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "title"
+        ],
+        "title": "ProjectSummary",
         "type": "object"
       },
       "Recommendation": {
@@ -4193,6 +4419,26 @@
           "similarity"
         ],
         "title": "SimilarEvidence",
+        "type": "object"
+      },
+      "SkippedProject": {
+        "additionalProperties": false,
+        "description": "A write-up in a folder that was not ingested, and why.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "reason"
+        ],
+        "title": "SkippedProject",
         "type": "object"
       },
       "StatusChange": {
@@ -6269,6 +6515,53 @@
           }
         ],
         "summary": "Ingest Resume",
+        "tags": [
+          "evidence"
+        ]
+      }
+    },
+    "/v1/evidence/projects": {
+      "post": {
+        "description": "Ingest the project write-ups named in `body` as the actor's evidence.",
+        "operationId": "ingest_projects_v1_evidence_projects_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IngestProjectsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectIngestionReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Ingest Projects",
         "tags": [
           "evidence"
         ]
