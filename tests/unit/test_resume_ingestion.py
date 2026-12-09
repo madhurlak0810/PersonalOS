@@ -1,5 +1,7 @@
 """Tests for resume ingestion: read through the sandbox, chunk, embed, index, re-index."""
 
+import hashlib
+
 import pytest
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
@@ -351,6 +353,20 @@ def test_ingestion_without_an_embedder_is_refused(factory, monkeypatch):
 
     with pytest.raises(PortNotConfigured, match="EMBEDDING_PROVIDER"):
         bootstrap.build_resume_ingestor(factory)
+
+
+async def test_a_resume_with_a_pasted_credential_is_ingested_redacted(root, factory):
+    """The gateway redacts the read; the redacted text is indexed, never the key."""
+    key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    (root / "resume.md").write_text(f"## Skills\n- Python, Postgres\n- token: {key}\n")
+
+    result = await fx.ingestor(root, factory).ingest(USER, "resume.md")
+
+    assert result.status == IngestionStatus.INDEXED
+    assert result.document.sha256 == hashlib.sha256((root / "resume.md").read_bytes()).hexdigest()
+    texts = [row["chunk_text"] for row in fx.snapshot(factory)["chunks"].values()]
+    assert any("[REDACTED]" in text for text in texts)
+    assert all(key not in text for text in texts)
 
 
 # --- CLI and API -----------------------------------------------------------------------------

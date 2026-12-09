@@ -252,6 +252,11 @@ class Settings(BaseSettings):
     # in-process, and can also be served over stdio (`personalos.cli
     # mcp-google`). It never listens on a port.
     mcp_google_enabled: bool = False
+    # The read-only GitHub MCP server (`mcp_servers.github`): reads a public
+    # repository's README for `ingest-projects --github owner/name`. Off by
+    # default, so nothing leaves this machine unless it is turned on. It holds
+    # no credentials and cannot write to GitHub.
+    mcp_github_enabled: bool = False
     # Which connected Google account the Google tools act on, by address.
     # Empty means the most recently connected active account.
     google_account: str = ""

@@ -272,6 +272,24 @@ def _names_another_language(skill: Skill, folded_line: str) -> bool:
     )
 
 
+def skills_named_in(text: str) -> list[Skill]:
+    """The vocabulary skills `text` names, in the order it first names them.
+
+    Read line by line with the same rules as requirement extraction: a
+    contextual alias ("go") counts only on a line that names another language
+    outright. What a project's stack is read with, so a project and a posting
+    agree on what a skill is called.
+    """
+    first: dict[str, tuple[tuple[int, int], Skill]] = {}
+    for number, line in enumerate(text.splitlines()):
+        folded = fold_text(line)
+        if not folded:
+            continue
+        for position, skill in _skills_in(folded, folded):
+            first.setdefault(skill.name, ((number, position), skill))
+    return [skill for _, skill in sorted(first.values(), key=lambda item: item[0])]
+
+
 def _has_marker(folded: str) -> bool:
     padded = f" {folded} "
     return any(f" {marker} " in padded for marker in _PREFERENCE_MARKERS)
@@ -362,6 +380,7 @@ __all__ = [
     "classify_heading",
     "split_sections",
     "extract_requirements",
+    "skills_named_in",
     "RequirementExtractor",
     "VocabularyRequirementExtractor",
 ]

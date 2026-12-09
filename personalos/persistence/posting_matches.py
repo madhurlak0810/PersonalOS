@@ -724,6 +724,11 @@ def _row_for(
 def _cited_ids(row: PostingMatchModel) -> list[str]:
     ids = [item.get("evidence_id") for item in row.matched_requirements or []]
     ids += [item.get("evidence_id") for item in row.similarity_evidence or []]
+    ids += [
+        cover.get("evidence_id")
+        for project in (row.match_json or {}).get("aligned_projects") or []
+        for cover in project.get("covers") or []
+    ]
     return [str(item) for item in ids if item]
 
 
@@ -798,6 +803,7 @@ def _view(
         matched_requirements=match.matched_requirements,
         missing_requirements=match.missing_requirements,
         similarity_evidence=match.similarity_evidence,
+        aligned_projects=match.aligned_projects,
         risks=match.risks,
         reasons=match.reasons,
         evidence=tuple(evidence),

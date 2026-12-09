@@ -431,6 +431,14 @@ FILE_TOOL_ARGUMENTS = {
 }
 
 
+#: Tools exposed by the read-only GitHub MCP server (`mcp_servers.github`).
+#: Which host and path a call reaches is fixed by the server: `repo` must be
+#: an `owner/name` slug, and there is no write tool to allowlist.
+GITHUB_TOOL_ARGUMENTS = {
+    "github.get_readme": {"repo", "ref"},
+}
+
+
 _GMAIL_MESSAGE_ARGUMENTS = {
     "to",
     "cc",
@@ -704,6 +712,7 @@ def default_rules(
         **JOB_SEARCH_TOOL_ARGUMENTS,
         **JOB_PROVIDER_TOOL_ARGUMENTS,
         **FILE_TOOL_ARGUMENTS,
+        **GITHUB_TOOL_ARGUMENTS,
         **GOOGLE_TOOL_ARGUMENTS,
     }
     return [
@@ -761,6 +770,7 @@ __all__ = [
     "JOB_SEARCH_TOOL_ARGUMENTS",
     "JOB_PROVIDER_TOOL_ARGUMENTS",
     "FILE_TOOL_ARGUMENTS",
+    "GITHUB_TOOL_ARGUMENTS",
     "GOOGLE_TOOL_ARGUMENTS",
     "GOOGLE_NODE_TOOL_ALLOWLISTS",
     "GMAIL_INBOX_POLLER",

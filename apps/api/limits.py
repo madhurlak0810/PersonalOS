@@ -19,6 +19,7 @@ route                                 limit                      setting
 ``POST /v1/workflows/{id}/retry``,    ``failure_action``         ``API_RATE_FAILURE_ACTION_PER_MINUTE``
 ``.../dismiss``, event retry
 ``POST /v1/evidence/documents``       ``evidence_ingest``        ``API_RATE_EVIDENCE_INGEST_PER_MINUTE``
+``POST /v1/evidence/projects``        ``evidence_ingest``        ``API_RATE_EVIDENCE_INGEST_PER_MINUTE``
 ====================================  =========================  ==================
 
 The buckets live behind `RateLimitStore`. `InMemoryRateLimitStore` is the one
