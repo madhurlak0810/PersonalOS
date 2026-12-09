@@ -567,6 +567,7 @@ PersonalOS/
 │
 ├── mcp_servers/
 │   ├── files/                     # sandboxed read_file / write_file
+│   ├── github/                    # read-only public README reads (MCP_GITHUB_ENABLED)
 │   └── google/                    # Gmail and Calendar tools, in-process or over stdio
 │
 ├── migrations/                    # Alembic environment
