@@ -30,6 +30,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from personalos.domain.job_search import (
+    AlignedProject,
     MatchedRequirement,
     MissingRequirement,
     Recommendation,
@@ -144,6 +145,8 @@ class PostingMatch(BaseModel):
     missing_requirements: tuple[MissingRequirement, ...] = ()
     #: The chunks the similarity component came from, when it is a component.
     similarity_evidence: tuple[SimilarEvidence, ...] = ()
+    #: The candidate's projects that cover stated requirements, and which.
+    aligned_projects: tuple[AlignedProject, ...] = ()
     risks: tuple[str, ...] = ()
     reasons: tuple[str, ...] = ()
     #: Every chunk cited above, once each.

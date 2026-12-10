@@ -35,6 +35,7 @@ from personalos.domain.evidence import (
     IndexedDocument,
     IngestionResult,
     IngestionStatus,
+    ResumeChunk,
     SourceDocument,
     evidence_id_for,
 )
@@ -87,6 +88,70 @@ class EvidenceIngestionStore(Protocol):
         ...
 
 
+async def index_chunks(
+    user_id: UUID,
+    source: SourceDocument,
+    kind: DocumentKind,
+    chunks: Sequence[ResumeChunk],
+    *,
+    embedder: Embedder,
+    store: EvidenceIngestionStore,
+    dimension: int = EMBEDDING_DIMENSION,
+    display_name: str | None = None,
+) -> IngestionResult:
+    """Give `chunks` their stable ids, embed the new ones, and sync them as the document's.
+
+    Steps 3 to 5 of the module docstring, shared by every ingestor: an id is
+    `evidence_id_for(user, path, text)`, only a chunk with no vector from this
+    embedder is embedded, and the store keeps unchanged and cited rows.
+    """
+    model, version = embedder.model, embedder.version
+    ids = [evidence_id_for(user_id, source.path, chunk.text) for chunk in chunks]
+    have = store.embedded(user_id, ids, embedding_model=model, embedding_version=version)
+    embedded: list[EmbeddedChunk] = []
+    for index, (evidence_id, chunk) in enumerate(zip(ids, chunks, strict=True)):
+        vector = None
+        if evidence_id not in have:
+            vector = list(await embedder.embed(chunk.text))
+            if len(vector) != dimension:
+                raise ValidationFailed(
+                    f"embedder {model} returned {len(vector)} dimensions; "
+                    f"the evidence index stores {dimension}"
+                )
+        embedded.append(
+            EmbeddedChunk(
+                evidence_id=evidence_id,
+                kind=chunk.kind,
+                source_ref=chunk.source_ref,
+                chunk_index=index,
+                text=chunk.text,
+                embedding=vector,
+            )
+        )
+    return store.sync(
+        user_id=user_id,
+        path=source.path,
+        sha256=source.sha256,
+        kind=kind,
+        embedding_model=model,
+        embedding_version=version,
+        chunks=embedded,
+        display_name=display_name,
+    )
+
+
+def is_unchanged(
+    previous: IndexedDocument | None, source: SourceDocument, embedder: Embedder
+) -> bool:
+    """True when the document on record has this content and this embedder's vectors."""
+    return (
+        previous is not None
+        and previous.sha256 == source.sha256
+        and (previous.embedding_model, previous.embedding_version)
+        == (embedder.model, embedder.version)
+    )
+
+
 class ResumeIngestor:
     """Reads, chunks, embeds and indexes one resume file at a time."""
 
@@ -115,14 +180,9 @@ class ResumeIngestor:
     ) -> IngestionResult:
         """Index the resume at `path` as `user_id`'s evidence; a no-op if nothing changed."""
         source = await self.reader.read(path)
-        model, version = self.embedder.model, self.embedder.version
 
         previous = self.store.document(user_id, source.path)
-        if (
-            previous is not None
-            and previous.sha256 == source.sha256
-            and (previous.embedding_model, previous.embedding_version) == (model, version)
-        ):
+        if is_unchanged(previous, source, self.embedder):
             logger.info("resume %s is unchanged since %s", source.path, previous.indexed_at)
             return IngestionResult(status=IngestionStatus.UNCHANGED, document=previous)
 
@@ -133,37 +193,14 @@ class ResumeIngestor:
         if not chunks:
             raise ValidationFailed(f"no text could be read from {PurePath(source.path).name!r}")
 
-        ids = [evidence_id_for(user_id, source.path, chunk.text) for chunk in chunks]
-        have = self.store.embedded(user_id, ids, embedding_model=model, embedding_version=version)
-        embedded: list[EmbeddedChunk] = []
-        for index, (evidence_id, chunk) in enumerate(zip(ids, chunks, strict=True)):
-            vector = None
-            if evidence_id not in have:
-                vector = list(await self.embedder.embed(chunk.text))
-                if len(vector) != self.dimension:
-                    raise ValidationFailed(
-                        f"embedder {model} returned {len(vector)} dimensions; "
-                        f"the evidence index stores {self.dimension}"
-                    )
-            embedded.append(
-                EmbeddedChunk(
-                    evidence_id=evidence_id,
-                    kind=chunk.kind,
-                    source_ref=chunk.source_ref,
-                    chunk_index=index,
-                    text=chunk.text,
-                    embedding=vector,
-                )
-            )
-
-        result = self.store.sync(
-            user_id=user_id,
-            path=source.path,
-            sha256=source.sha256,
-            kind=kind,
-            embedding_model=model,
-            embedding_version=version,
-            chunks=embedded,
+        result = await index_chunks(
+            user_id,
+            source,
+            kind,
+            chunks,
+            embedder=self.embedder,
+            store=self.store,
+            dimension=self.dimension,
             display_name=display_name,
         )
         logger.info(
@@ -178,4 +215,10 @@ class ResumeIngestor:
         return result
 
 
-__all__ = ["DocumentReader", "EvidenceIngestionStore", "ResumeIngestor"]
+__all__ = [
+    "DocumentReader",
+    "EvidenceIngestionStore",
+    "ResumeIngestor",
+    "index_chunks",
+    "is_unchanged",
+]

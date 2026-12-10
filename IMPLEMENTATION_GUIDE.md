@@ -567,6 +567,7 @@ PersonalOS/
 │
 ├── mcp_servers/
 │   ├── files/                     # sandboxed read_file / write_file
+│   ├── github/                    # read-only public README reads (MCP_GITHUB_ENABLED)
 │   └── google/                    # Gmail and Calendar tools, in-process or over stdio
 │
 ├── migrations/                    # Alembic environment
@@ -722,7 +723,14 @@ posting and message embeddings.
 ### 6. Retrieval and Models (`personalos/retrieval/`, `personalos/models/`)
 
 Resume ingestion (`ingest-resume`, `POST /v1/evidence/documents`) chunks
-PDF, DOCX, Markdown or text resumes into evidence. `HybridJobMatcher` scores
+PDF, DOCX, Markdown or text resumes into evidence. Project ingestion
+(`ingest-projects`, `POST /v1/evidence/projects`) reads project write-ups --
+every Markdown file in a folder inside the allowed roots, and, with
+`MCP_GITHUB_ENABLED=true`, public repositories' READMEs -- as `project`
+evidence, with the same stable ids and edit rules, and returns a summary per
+project (title, one line, stack), checked by the Phase E claim validator.
+Each match reports `aligned_projects`: which projects cover which stated
+requirements, each cover citing a project chunk. `HybridJobMatcher` scores
 postings and grounds each claim in that evidence. The model gateway
 (`LLM_GATEWAY_CONFIG`) assigns a provider to each role. With no config,
 routing and recruiter-event extraction run on deterministic rules, semantic
@@ -803,6 +811,7 @@ python -m personalos.cli api [--host 127.0.0.1] [--port 8000] [--reload]
 python -m personalos.cli worker [--graphs module:callable]
 python -m personalos.cli db-init                  # create tables without Alembic (tests, SQLite)
 python -m personalos.cli ingest-resume PATH [--actor api]
+python -m personalos.cli ingest-projects [DIRECTORY] [--github OWNER/NAME ...] [--actor api]
 python -m personalos.cli profile create|update|show|versions [--actor api]
 python -m personalos.cli approvals [--json]
 python -m personalos.cli workflow-status WORKFLOW_ID [--json]
@@ -2056,6 +2065,7 @@ Settings come from the environment, then `.env` in the working directory.
 | `GOOGLE_OAUTH_CLIENT_ID` | empty | A Desktop-app OAuth client. Its secret goes in the keychain via `auth google-client`. |
 | `GOOGLE_OAUTH_PUBLISHING_STATUS` | `testing` | `testing` records Google connections as expiring after 7 days, as Google does for unverified apps. |
 | `MCP_GOOGLE_ENABLED` | `false` | Registers the Gmail and Calendar MCP server. Connect an account first. |
+| `MCP_GITHUB_ENABLED` | `false` | Registers the read-only GitHub server, so `ingest-projects --github owner/name` can read a public repository's README. No credentials, no write tools. |
 | `GOOGLE_ACCOUNT` | empty | Which connected Google account the tools act on. If empty, the most recently connected active account is used. |
 | `CALENDAR_TIME_ZONE` | empty | The IANA zone calendar events are written in, and the zone the Calendar subgraph reads phrases like "next Tuesday afternoon" in. All-day events are also read in this zone. Interview scheduling on Google Calendar and the Calendar subgraph stay unbound until it is set. The server's local zone is never used. |
 | `CALENDAR_ID` | `primary` | The calendar that interview events and prep blocks go on. |

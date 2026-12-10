@@ -65,6 +65,7 @@ from personalos.executor.calendar import (
 from personalos.executor.credentials import CredentialBroker
 from personalos.executor.document_reader import GatewayDocumentReader
 from personalos.executor.file_operations import GatewayFileOperations
+from personalos.executor.github_readme import GatewayReadmeReader
 from personalos.executor.gmail_inbox import GmailRecruiterInbox
 from personalos.executor.gmail_outbound import GmailOutbound, GmailSendExecutor, GmailSentReconciler
 from personalos.executor.gmail_threads import GmailThreadReader
@@ -187,6 +188,7 @@ from personalos.retrieval.posting_matches import (
     MatchTracker,
     TrackedMatchScorer,
 )
+from personalos.retrieval.project_ingestion import ProjectIngestor
 from personalos.retrieval.reembedding import Reembedder
 from personalos.retrieval.reply_drafting import (
     EvidenceReplyGrounding,
@@ -265,6 +267,10 @@ def register_mcp_servers(
         )
     if settings.mcp_google_enabled:
         manager.register_server(build_google_mcp_server(operation_store=operation_store))
+    if settings.mcp_github_enabled:
+        from mcp_servers.github.server import GitHubMCPServer
+
+        manager.register_server(GitHubMCPServer())
     logger.info("Registered MCP servers: %s", manager.list_servers())
     return manager
 
@@ -817,6 +823,37 @@ def build_resume_ingestor(
         reader=GatewayDocumentReader(gateway, requested_by=requested_by),
         embedder=embedder,
         store=SqlEvidenceIngestionStore(session_factory),
+    )
+
+
+def build_project_ingestor(
+    session_factory=SessionLocal,
+    *,
+    gateway: ToolGateway | None = None,
+    embedder: Embedder | None = None,
+    requested_by: str = "project_ingestion",
+    github_enabled: bool | None = None,
+) -> ProjectIngestor:
+    """Build what `ingest-projects` and `POST /v1/evidence/projects` run.
+
+    As `build_resume_ingestor`: files are listed and read through `gateway`,
+    so `FILES_ALLOWED_ROOTS` bounds what can be ingested, and the embedder is
+    the one artifact prep embeds postings with. GitHub READMEs are read only
+    when the read-only GitHub server is enabled (`MCP_GITHUB_ENABLED`).
+    """
+    embedder = embedder or build_embedder()
+    if embedder is None:
+        raise PortNotConfigured(
+            "project ingestion needs an embedder; set EMBEDDING_PROVIDER (e.g. 'ollama')",
+            port="embedder",
+        )
+    gateway = gateway or build_tool_gateway(policy=build_policy_engine(session_factory))
+    github = settings.mcp_github_enabled if github_enabled is None else github_enabled
+    return ProjectIngestor(
+        reader=GatewayDocumentReader(gateway, requested_by=requested_by),
+        embedder=embedder,
+        store=SqlEvidenceIngestionStore(session_factory),
+        readme_reader=GatewayReadmeReader(gateway, requested_by=requested_by) if github else None,
     )
 
 
@@ -2384,6 +2421,7 @@ __all__ = [
     "read_stored_posting",
     "embedding_spec_from_settings",
     "build_reembedder",
+    "build_project_ingestor",
     "build_resume_ingestor",
     "build_document_overwrite_executor",
     "GOOGLE_PROVIDER",

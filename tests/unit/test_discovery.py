@@ -202,13 +202,26 @@ class Boards:
             ]
         }
 
-    def assert_paced(self, interval: float = PACE) -> None:
+    def assert_paced(self, since: float, until: float, interval: float = PACE) -> None:
+        """Each host was asked no faster than once per `interval` from `since` to `until`.
+
+        Checked as "the n-th request to a host came at least n intervals after
+        `since`", not as a minimum gap between two requests. The pacer spaces
+        its *grants*; a request is seen here a little after its grant, and that
+        delay varies: a worker whose event loop stalls (its database writes
+        run on the loop, while the Redis pacer grants on a thread) sends two
+        requests whose grants were a full interval apart within a millisecond
+        of each other. Arrivals are only ever later than grants, so this bound
+        holds however they bunch -- and a run without pacing, every request to
+        a host ~0 s after `since`, still fails it at the second request.
+        """
         for host, starts in self.starts.items():
-            ordered = sorted(starts)
-            gaps = [later - earlier for earlier, later in zip(ordered, ordered[1:], strict=False)]
-            assert (
-                min(gaps, default=interval) >= interval - PACE_SLACK
-            ), f"{host} was asked {min(gaps):.4f}s apart; its pace is {interval}s"
+            window = sorted(start for start in starts if since <= start < until)
+            for n, start in enumerate(window):
+                assert start - since >= n * interval - PACE_SLACK, (
+                    f"{host} was asked {n + 1} times within {start - since:.4f}s; "
+                    f"its pace is {interval}s"
+                )
 
 
 _ROTATION = (BoardProvider.GREENHOUSE, BoardProvider.LEVER, BoardProvider.ASHBY)
@@ -306,7 +319,9 @@ async def test_two_workers_crawl_every_board_on_schedule_once_at_a_time_and_at_e
     workers = [Worker(factory, state_backend(), boards, clock) for _ in range(2)]
 
     # Every board is due at once: both workers crawl them all, between them.
+    first_crawl = time.monotonic()
     await crawl_until(workers, lambda: crawled_at(factory, T0))
+    first_done = time.monotonic()
     assert len(boards.reads) == 100 and set(boards.reads.values()) == {1}
     assert count(factory, JobPostingModel) == 200
 
@@ -319,11 +334,13 @@ async def test_two_workers_crawl_every_board_on_schedule_once_at_a_time_and_at_e
 
     # Past the interval (and its jitter), every board is due again, exactly once.
     clock.now = T0 + AFTER_ONE_INTERVAL
+    second_crawl = time.monotonic()
     await crawl_until(workers, lambda: crawled_at(factory, clock.now))
     assert set(boards.reads.values()) == {2}
 
     assert boards.overlaps == [], f"boards read twice at once: {boards.overlaps}"
-    boards.assert_paced()
+    boards.assert_paced(first_crawl, first_done)
+    boards.assert_paced(second_crawl, time.monotonic())
     states = {board.last_status for board in workers[0].store.boards()}
     assert states == {CrawlStatus.OK}
     # A second listing of the same postings is the same rows, not new ones.

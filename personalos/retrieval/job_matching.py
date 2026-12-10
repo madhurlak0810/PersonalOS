@@ -14,6 +14,11 @@ are deliberately kept apart:
   component is then *computed* from what survived, so a model cannot raise a
   score by asserting experience the candidate does not have.
 
+- **Aligned projects** -- which of the candidate's projects (resume project
+  entries and ingested write-ups) cover which stated requirements
+  (`personalos.domain.projects.align_projects`). Reported, not scored: it is
+  what a reader, and artifact prep, uses to pick the projects to lead with.
+
 - **Similarity** -- the top-k cosine between the posting's embedding and the
   candidate's evidence chunks (pgvector on Postgres), through the
   `EvidenceSimilarity` port. No model reads anything for it. It takes
@@ -74,6 +79,7 @@ from personalos.domain.job_search import (
     canonical_text,
     ground_assessment,
 )
+from personalos.domain.projects import align_projects
 from personalos.domain.skills import contains_phrase, fold_text, mentions
 
 logger = logging.getLogger(__name__)
@@ -91,7 +97,7 @@ SIMILARITY = "similarity"
 #: the config, the assessor and the similarity space, so stored matches
 #: record what scored them and a change is a new version, never a silent
 #: re-score under the old one.
-SCORER_VERSION = "hybrid-2"
+SCORER_VERSION = "hybrid-3"
 
 #: Name of the constraint raised by a BLOCKING entry in the gap analysis.
 BLOCKING_REQUIREMENT = "blocking_requirement"
@@ -612,6 +618,7 @@ class HybridJobMatcher:
             ungrounded_claims=grounded.ungrounded_claims,
             reasons=tuple(reasons),
             similarity_evidence=hits,
+            aligned_projects=align_projects(posting.skills, evidence),
         )
 
     async def score(self, posting: NormalizedPosting, profile: SearchProfile) -> ScoredPosting:

@@ -315,6 +315,61 @@ def ingest_resume(path: str, actor_id: str):
     click.echo(result.model_dump_json(indent=2))
 
 
+@cli.command("ingest-projects")
+@click.argument("directory", required=False)
+@click.option(
+    "--github",
+    "repos",
+    multiple=True,
+    metavar="OWNER/NAME",
+    help="Also ingest this public repository's README (repeatable). Needs MCP_GITHUB_ENABLED.",
+)
+@click.option(
+    "--actor",
+    "actor_id",
+    default="api",
+    show_default=True,
+    help="Whose evidence: the API's token authenticates as API_ACTOR.",
+)
+def ingest_projects(directory: str | None, repos: tuple[str, ...], actor_id: str):
+    """Load project write-ups (Markdown, READMEs) into the evidence index as projects.
+
+    Every Markdown file below DIRECTORY is one project; a README.md is named
+    after its directory. DIRECTORY is listed and read through the sandboxed
+    files tool, so it must be inside FILES_ALLOWED_ROOTS; a relative DIRECTORY
+    is resolved against the first root. With --github, each repository's
+    README is read through the read-only GitHub tool. Re-running on unchanged
+    write-ups changes nothing. Prints the same body as `POST /v1/evidence/projects`.
+    """
+    import asyncio
+
+    from personalos.bootstrap import build_project_ingestor, initialize_mcp_servers
+    from personalos.domain.search_profiles import actor_user_id
+    from personalos.retrieval.project_ingestion import ProjectIngestionReport
+
+    if not directory and not repos:
+        raise click.UsageError("name a DIRECTORY, or at least one --github OWNER/NAME")
+    init_db()
+    initialize_mcp_servers()
+    ingestor = _profile_call(lambda: build_project_ingestor(requested_by="cli:ingest_projects"))
+    user_id = actor_user_id(actor_id)
+
+    async def run() -> ProjectIngestionReport:
+        projects, skipped = [], []
+        if directory:
+            report = await ingestor.ingest_folder(user_id, directory, display_name=actor_id)
+            projects += report.projects
+            skipped += report.skipped
+        if repos:
+            report = await ingestor.ingest_github(user_id, list(repos), display_name=actor_id)
+            projects += report.projects
+            skipped += report.skipped
+        return ProjectIngestionReport(projects=projects, skipped=skipped)
+
+    result = _profile_call(lambda: asyncio.run(run()))
+    click.echo(result.model_dump_json(indent=2))
+
+
 @cli.command("reembed")
 @click.option(
     "--provider",

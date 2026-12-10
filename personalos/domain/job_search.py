@@ -156,7 +156,7 @@ def posting_identity_key(source: str, board: str | None, source_job_id: str) -> 
     if len(readable) <= POSTING_KEY_LENGTH:
         return readable
     digest = hashlib.sha256(f"{board or ''}|{source_job_id}".encode()).hexdigest()
-    return f"id|{source[:POSTING_KEY_LENGTH - 68]}|#{digest}"
+    return f"id|{source[: POSTING_KEY_LENGTH - 68]}|#{digest}"
 
 
 def cross_post_key(company: str, title: str, location: str | None) -> str:
@@ -172,7 +172,7 @@ def cross_post_key(company: str, title: str, location: str | None) -> str:
         (canonical_company(company), canonical_text(title), canonical_text(location or ""))
     )
     digest = hashlib.sha256(folded.encode()).hexdigest()[:32]
-    return f"{folded[:POSTING_KEY_LENGTH - 34]}|{digest}"
+    return f"{folded[: POSTING_KEY_LENGTH - 34]}|{digest}"
 
 
 # --- Search profile ----------------------------------------------------------
@@ -724,6 +724,37 @@ class SimilarEvidence(_Value):
         return value
 
 
+class ProjectRequirement(_Value):
+    """One posting requirement a project covers, and the project chunk that says so."""
+
+    requirement: str
+    evidence_id: str
+
+    @field_validator("requirement", "evidence_id")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise JobSearchContractError("a covered requirement must name it and cite evidence")
+        return value
+
+
+class AlignedProject(_Value):
+    """One of the candidate's projects and the posting requirements it covers.
+
+    `project` is the key `personalos.domain.projects.project_key` derives from
+    the chunks' `source_ref`, so a project ingested from a write-up and one
+    listed in the resume's projects section are both reported. Every covered
+    requirement cites a chunk of that project; nothing here is asserted
+    without one.
+    """
+
+    project: str
+    title: str
+    #: The project's stack, in vocabulary names, as its write-up states it.
+    stack: tuple[str, ...] = ()
+    covers: tuple[ProjectRequirement, ...] = ()
+
+
 class JobMatch(_Value):
     """The scored, explained verdict on one posting for one candidate.
 
@@ -751,6 +782,9 @@ class JobMatch(_Value):
     ungrounded_claims: tuple[str, ...] = ()
     reasons: tuple[str, ...] = ()
     similarity_evidence: tuple[SimilarEvidence, ...] = ()
+    #: The candidate's projects that cover at least one stated requirement,
+    #: most requirements first. What artifact prep tailors a draft around.
+    aligned_projects: tuple[AlignedProject, ...] = ()
 
     @property
     def rejected(self) -> bool:
@@ -783,6 +817,7 @@ class JobMatch(_Value):
         cited = [item.evidence_id for item in self.matched_requirements]
         cited += [item.evidence_id for item in self.tailoring_suggestions if item.evidence_id]
         cited += [item.evidence_id for item in self.similarity_evidence]
+        cited += [item.evidence_id for project in self.aligned_projects for item in project.covers]
         unknown = sorted({ref for ref in cited if ref not in evidence_ids})
         if unknown:
             raise JobSearchContractError(
@@ -1788,6 +1823,8 @@ class FollowUpCheckpoint(_Value):
 
 
 __all__ = [
+    "AlignedProject",
+    "ProjectRequirement",
     "MAX_SHORTLIST_SIZE",
     "MAX_POSTINGS_PER_RUN",
     "DEFAULT_MIN_SCORE",
