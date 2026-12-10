@@ -171,3 +171,78 @@ tests:
             exp_annotations:
               summary: "The API has reported no operational state for 5 minutes; stalled workflows cannot be detected"
               runbook: docs/ALERTS.md#operationalstatemissing
+
+  - name: a board failing for the whole window fires DiscoveryBoardFailing, and a successful crawl clears it
+    interval: 1m
+    input_series:
+      - series: 'personalos_workflows_active{job="personalos-api"}'
+        values: "0x30"
+      # 1 from minute 5: the sampler counts a board once it has failed for
+      # DISCOVERY_BOARD_FAILING_SECONDS; back to 0 at minute 20, its next
+      # crawl having succeeded.
+      - series: 'personalos_discovery_boards_failing{job="personalos-api", provider="greenhouse"}'
+        values: "0x4 1x15 0x10"
+      - series: 'personalos_discovery_boards_failing{job="personalos-api", provider="lever"}'
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: DiscoveryBoardFailing
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: DiscoveryBoardFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: greenhouse
+            exp_annotations:
+              summary: "1 greenhouse board(s) have failed every crawl for DISCOVERY_BOARD_FAILING_SECONDS (24h by default)"
+              runbook: docs/ALERTS.md#discoveryboardfailing
+      - eval_time: 22m
+        alertname: DiscoveryBoardFailing
+        exp_alerts: []
+
+  - name: boards overdue for over an hour fire DiscoveryCrawlLagging, which clears once they are crawled
+    interval: 1m
+    input_series:
+      - series: 'personalos_workflows_active{job="personalos-api"}'
+        values: "0x60"
+      # The worker stops at minute 0: the oldest due board ages a minute a
+      # minute, from 50 minutes overdue, until the worker is back at minute 40.
+      - series: 'personalos_discovery_board_lag_seconds{job="personalos-api"}'
+        values: "3000+60x40 0x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: DiscoveryCrawlLagging
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: DiscoveryCrawlLagging
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "A job board has been due a crawl for 1h 15m 0s; the discovery sweep is stuck or no worker is crawling"
+              runbook: docs/ALERTS.md#discoverycrawllagging
+      - eval_time: 45m
+        alertname: DiscoveryCrawlLagging
+        exp_alerts: []
+
+  - name: a busy board that lists nothing fires DiscoveryBoardEmptied
+    interval: 1m
+    input_series:
+      - series: 'personalos_workflows_active{job="personalos-api"}'
+        values: "0x20"
+      - series: 'personalos_discovery_boards_emptied{job="personalos-api", provider="ashby"}'
+        values: "0x2 1x18"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DiscoveryBoardEmptied
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: DiscoveryBoardEmptied
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: ashby
+            exp_annotations:
+              summary: "1 ashby board(s) suddenly listed no postings; the provider's API may have changed or a token been revoked"
+              runbook: docs/ALERTS.md#discoveryboardemptied

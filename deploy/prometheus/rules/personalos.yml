@@ -109,6 +109,45 @@ groups:
           summary: "Integration {{ $labels.integration }} has been {{ if ge $value 2.0 }}down{{ else }}degraded{{ end }} for at least 30 minutes"
           runbook: docs/ALERTS.md#integrationunhealthy
 
+  - name: personalos.discovery
+    rules:
+      # Enabled boards whose every crawl has failed for the whole window
+      # (DISCOVERY_BOARD_FAILING_SECONDS, 24h by default), per provider.
+      # Sampled by the API from `job_boards` (consecutive_failures and
+      # last_crawled_at), so one successful crawl -- or re-validating or
+      # removing the board -- drops it from the next sample and clears this.
+      - alert: DiscoveryBoardFailing
+        expr: max by (provider) (personalos_discovery_boards_failing) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} {{ $labels.provider }} board(s) have failed every crawl for DISCOVERY_BOARD_FAILING_SECONDS (24h by default)"
+          runbook: docs/ALERTS.md#discoveryboardfailing
+
+      # The most overdue board has been due for over an hour. A crawl takes
+      # seconds, so the sweep is not queueing boards or no worker is
+      # draining the queue. Sampled by the API: it rises while workers are down.
+      - alert: DiscoveryCrawlLagging
+        expr: max(personalos_discovery_board_lag_seconds) > 3600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A job board has been due a crawl for {{ $value | humanizeDuration }}; the discovery sweep is stuck or no worker is crawling"
+          runbook: docs/ALERTS.md#discoverycrawllagging
+
+      # A board's last crawl answered but listed nothing, though it listed
+      # DISCOVERY_EMPTY_BOARD_MIN_POSTINGS or more in the week before.
+      - alert: DiscoveryBoardEmptied
+        expr: max by (provider) (personalos_discovery_boards_emptied) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} {{ $labels.provider }} board(s) suddenly listed no postings; the provider's API may have changed or a token been revoked"
+          runbook: docs/ALERTS.md#discoveryboardemptied
+
   - name: personalos.telemetry
     rules:
       # Without these gauges WorkflowStalled cannot fire, so their absence is

@@ -8,13 +8,18 @@
  * `credential_ref` is left off on purpose, and anything credential-shaped the
  * API sends by mistake is withheld by the client.
  *
- * `compact` shows only the integrations that are not healthy, and nothing at
- * all when every one is (or when the API has no health to give), for embedding
- * next to a workflow's failures.
+ * Below them, the job boards the background crawl reads (`GET /v1/boards/health`,
+ * Phase O): every board that is failing, gone from its provider or suddenly
+ * empty, with the one remedy the API offers -- re-validate it (ask the
+ * provider again) or remove it -- and a count of the healthy ones.
+ *
+ * `compact` shows only the integrations and boards that are not healthy, and
+ * nothing at all when every one is (or when the API has no health to give),
+ * for embedding next to a workflow's failures.
  */
 import { useCallback, useEffect, useState } from "react";
 
-import { ApiError, type ApiClient, type IntegrationStatus } from "../api/client";
+import { ApiError, type ApiClient, type BoardHealth, type IntegrationStatus } from "../api/client";
 import { formatDateTime } from "../format";
 import { href } from "../router";
 import { describeError } from "./AuditTrail";
@@ -30,6 +35,23 @@ type Load =
   | { kind: "loading" }
   | { kind: "loaded"; integrations: IntegrationStatus[]; withheld: string[] }
   | { kind: "unavailable"; message: string };
+
+/** Board health is optional: an API without it simply shows no boards section. */
+type BoardsLoad =
+  | { kind: "loading" }
+  | { kind: "loaded"; boards: BoardHealth[]; withheld: string[] }
+  | { kind: "unavailable" };
+
+/** What a board action did, or why it could not. */
+type BoardNotice = { boardId: number; ok: boolean; text: string };
+
+export function boardName(board: BoardHealth): string {
+  return `${board.provider}/${board.board}`;
+}
+
+export function isBoardUnhealthy(board: BoardHealth): boolean {
+  return board.status !== "healthy";
+}
 
 /** How to reconnect a provider. Google is the only one with a consent flow. */
 export function reconnectHint(provider: string): string {
@@ -57,6 +79,60 @@ function connectionText(integration: IntegrationStatus): string {
 
 export function IntegrationsHealth({ client, onUnauthenticated, compact }: Props) {
   const [load, setLoad] = useState<Load>({ kind: "loading" });
+  const [boards, setBoards] = useState<BoardsLoad>({ kind: "loading" });
+  const [notice, setNotice] = useState<BoardNotice | null>(null);
+  const [busy, setBusy] = useState<number | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<number | null>(null);
+
+  const refreshBoards = useCallback(async () => {
+    try {
+      const { value, withheld } = await client.listBoardHealth();
+      setBoards({ kind: "loaded", boards: value, withheld });
+    } catch (error) {
+      if (error instanceof ApiError && error.isUnauthenticated) {
+        onUnauthenticated?.();
+        return;
+      }
+      setBoards({ kind: "unavailable" });
+    }
+  }, [client, onUnauthenticated]);
+
+  const actOnBoard = useCallback(
+    async (board: BoardHealth, action: "validate" | "remove") => {
+      setBusy(board.board_id);
+      setConfirmRemove(null);
+      try {
+        if (action === "validate") {
+          const result = await client.validateBoard(board.board_id);
+          setNotice({
+            boardId: board.board_id,
+            ok: result.last_status !== "not_found",
+            text:
+              result.last_status === "not_found"
+                ? `${boardName(board)}: the provider says it no longer exists. Remove it.`
+                : `${boardName(board)} answered; it will be crawled afresh on its next turn.`,
+          });
+        } else {
+          await client.removeBoard(board.board_id);
+          setNotice({ boardId: board.board_id, ok: true, text: `${boardName(board)} removed.` });
+        }
+      } catch (error) {
+        if (error instanceof ApiError && error.isUnauthenticated) {
+          onUnauthenticated?.();
+          return;
+        }
+        setNotice({
+          boardId: board.board_id,
+          ok: false,
+          text: `${boardName(board)}: ${describeError(error, "the request failed")}`,
+        });
+      } finally {
+        setBusy(null);
+      }
+      await refreshBoards();
+    },
+    [client, onUnauthenticated, refreshBoards],
+  );
 
   const refresh = useCallback(async () => {
     try {
@@ -77,15 +153,20 @@ export function IntegrationsHealth({ client, onUnauthenticated, compact }: Props
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+    void refreshBoards();
+  }, [refresh, refreshBoards]);
 
   if (compact) {
-    if (load.kind !== "loaded") return null;
-    const unhealthy = load.integrations.filter(isUnhealthy);
-    if (unhealthy.length === 0 && load.withheld.length === 0) return null;
+    const unhealthy = load.kind === "loaded" ? load.integrations.filter(isUnhealthy) : [];
+    const badBoards = boards.kind === "loaded" ? boards.boards.filter(isBoardUnhealthy) : [];
+    const withheld = [
+      ...(load.kind === "loaded" ? load.withheld : []),
+      ...(boards.kind === "loaded" ? boards.withheld : []),
+    ];
+    if (unhealthy.length === 0 && badBoards.length === 0 && withheld.length === 0) return null;
     return (
       <div className="callout warning" role="status" data-testid="integrations-degraded">
-        <WithheldNotice paths={load.withheld} />
+        <WithheldNotice paths={withheld} />
         {unhealthy.length > 0 && (
           <p>
             <strong>Integrations not healthy:</strong>{" "}
@@ -96,15 +177,132 @@ export function IntegrationsHealth({ client, onUnauthenticated, compact }: Props
             <a href={href.integrations()}>Integration health</a>
           </p>
         )}
+        {badBoards.length > 0 && (
+          <p data-testid="boards-degraded">
+            <strong>Job boards not healthy:</strong>{" "}
+            {badBoards.map((b) => `${boardName(b)} (${b.status})`).join("; ")}. Remove or re-validate
+            them on <a href={href.integrations()}>Integration health</a>.
+          </p>
+        )}
       </div>
     );
   }
+
+  const boardsSection =
+    boards.kind !== "loaded" ? null : (
+      <section aria-label="Job board health" data-testid="board-health">
+        <h3>Job boards</h3>
+        <WithheldNotice paths={boards.withheld} />
+        {notice && (
+          <p
+            className={`callout small ${notice.ok ? "" : "warning"}`}
+            role="status"
+            data-testid="board-notice"
+          >
+            {notice.text}
+          </p>
+        )}
+        {boards.boards.length === 0 ? (
+          <p className="empty">No job boards are enabled.</p>
+        ) : boards.boards.filter(isBoardUnhealthy).length === 0 ? (
+          <p className="muted">All {boards.boards.length} enabled boards are healthy.</p>
+        ) : (
+          <>
+            <table className="requirements integrations">
+              <thead>
+                <tr>
+                  <th scope="col">Board</th>
+                  <th scope="col">Health</th>
+                  <th scope="col">Details</th>
+                  <th scope="col">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {boards.boards.filter(isBoardUnhealthy).map((board) => (
+                  <tr
+                    key={board.board_id}
+                    data-testid="board"
+                    data-board-id={board.board_id}
+                    data-health={board.status}
+                  >
+                    <th scope="row">
+                      <code>{boardName(board)}</code>
+                      <div className="small muted">{board.company}</div>
+                    </th>
+                    <td>
+                      <span className={`health health-${board.status}`}>{board.status}</span>
+                    </td>
+                    <td>
+                      {board.reason && <div>{board.reason}</div>}
+                      <div className="small muted">
+                        {board.last_crawled_at
+                          ? `Last crawled ${formatDateTime(board.last_crawled_at)}`
+                          : "Never crawled"}
+                        {board.consecutive_failures
+                          ? ` · ${board.consecutive_failures} failed in a row`
+                          : ""}
+                      </div>
+                    </td>
+                    <td>
+                      {board.action === "remove_or_revalidate" && (
+                        <div data-testid="board-actions">
+                          <div className="small">Remove or re-validate this board.</div>
+                          <div className="actions">
+                            <button
+                              type="button"
+                              disabled={busy !== null}
+                              onClick={() => void actOnBoard(board, "validate")}
+                            >
+                              Re-validate
+                            </button>
+                            {confirmRemove === board.board_id ? (
+                              <button
+                                type="button"
+                                className="danger"
+                                disabled={busy !== null}
+                                onClick={() => void actOnBoard(board, "remove")}
+                              >
+                                Confirm remove
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busy !== null}
+                                onClick={() => setConfirmRemove(board.board_id)}
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {boards.boards.length > boards.boards.filter(isBoardUnhealthy).length && (
+              <p className="small muted">
+                {boards.boards.length - boards.boards.filter(isBoardUnhealthy).length} other enabled
+                board(s) healthy.
+              </p>
+            )}
+          </>
+        )}
+      </section>
+    );
 
   return (
     <section aria-label="Integration health">
       <div className="panel-header">
         <h2>Integrations</h2>
-        <button type="button" onClick={() => void refresh()}>
+        <button
+          type="button"
+          onClick={() => {
+            void refresh();
+            void refreshBoards();
+          }}
+        >
           Refresh
         </button>
       </div>
@@ -190,6 +388,7 @@ export function IntegrationsHealth({ client, onUnauthenticated, compact }: Props
           )}
         </>
       )}
+      {boardsSection}
     </section>
   );
 }

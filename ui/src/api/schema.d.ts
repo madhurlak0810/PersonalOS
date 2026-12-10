@@ -225,6 +225,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/boards/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Board Health
+         * @description Each enabled board's health, unhealthy ones first, and the crawl lag.
+         */
+        get: operations["board_health_v1_boards_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/boards/resolve": {
         parameters: {
             query?: never;
@@ -299,6 +319,26 @@ export interface paths {
          * @description Turn a board on.
          */
         post: operations["enable_board_v1_boards__board_id__enable_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/boards/{board_id}/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate Board
+         * @description Ask the provider about a board again, and record what it said.
+         */
+        post: operations["validate_board_v1_boards__board_id__validate_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -427,7 +467,7 @@ export interface paths {
         };
         /**
          * List Integration Failures
-         * @description Every degraded or down integration, with its reason and what fixes it.
+         * @description Every degraded or down integration and job board, with its reason and what fixes it.
          */
         get: operations["list_integration_failures_v1_failures_integrations_get"];
         put?: never;
@@ -1178,6 +1218,64 @@ export interface components {
             total: number;
         };
         /**
+         * BoardHealth
+         * @description One enabled board's health, as the integrations and failures views show it.
+         */
+        BoardHealth: {
+            /** Action */
+            action?: string | null;
+            /** Board */
+            board: string;
+            /** Board Id */
+            board_id: number;
+            /** Company */
+            company: string;
+            /**
+             * Consecutive Failures
+             * @default 0
+             */
+            consecutive_failures: number;
+            /**
+             * Failing For Seconds
+             * @default 0
+             */
+            failing_for_seconds: number;
+            /** Last Crawled At */
+            last_crawled_at?: string | null;
+            last_status?: components["schemas"]["CrawlStatus"] | null;
+            /** Posting Count */
+            posting_count?: number | null;
+            problem?: components["schemas"]["BoardProblem"] | null;
+            provider: components["schemas"]["BoardProvider"];
+            /** Reason */
+            reason?: string | null;
+            /** Recent Postings */
+            recent_postings?: number | null;
+            status: components["schemas"]["BoardHealthStatus"];
+        };
+        /**
+         * BoardHealthResponse
+         * @description Every enabled board's health, worst first, and how far behind the crawl is.
+         */
+        BoardHealthResponse: {
+            /** Boards */
+            boards: components["schemas"]["BoardHealth"][];
+            /** Lag Seconds */
+            lag_seconds: number;
+        };
+        /**
+         * BoardHealthStatus
+         * @description How a board is doing, in the integration health vocabulary.
+         * @enum {string}
+         */
+        BoardHealthStatus: "healthy" | "degraded" | "down";
+        /**
+         * BoardProblem
+         * @description Why a board is not healthy.
+         * @enum {string}
+         */
+        BoardProblem: "failing" | "not_found" | "emptied";
+        /**
          * BoardProvider
          * @description The job board providers a board can be registered on.
          * @enum {string}
@@ -1880,6 +1978,8 @@ export interface components {
          * @description Every integration that is degraded or down.
          */
         IntegrationFailuresResponse: {
+            /** Boards */
+            boards?: components["schemas"]["BoardHealth"][];
             /** Integrations */
             integrations?: components["schemas"]["IntegrationHealth"][];
         };
@@ -1956,6 +2056,8 @@ export interface components {
          * @description Every integration's connection state.
          */
         IntegrationsResponse: {
+            /** Boards */
+            boards?: components["schemas"]["BoardHealth"][];
             /** Integrations */
             integrations: components["schemas"]["IntegrationStatus"][];
         };
@@ -3559,6 +3661,26 @@ export interface operations {
             };
         };
     };
+    board_health_v1_boards_health_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardHealthResponse"];
+                };
+            };
+        };
+    };
     resolve_boards_v1_boards_resolve_get: {
         parameters: {
             query: {
@@ -3666,6 +3788,37 @@ export interface operations {
                 "application/json": components["schemas"]["EnableBoardRequest"] | null;
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBoard"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    validate_board_v1_boards__board_id__validate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

@@ -6,6 +6,7 @@ import { vi } from "vitest";
 
 import type {
   AuditTrailEntry,
+  BoardHealth,
   IntegrationStatus,
   RetryResponse,
   WorkflowFailure,
@@ -563,6 +564,55 @@ export function integrations(): IntegrationStatus[] {
       health: "healthy",
       last_success_at: "2026-11-17T09:00:00",
       last_checked_at: "2026-11-17T09:00:00",
+    },
+  ];
+}
+
+/** Board health as `GET /v1/boards/health` returns it: unhealthy first. */
+export function boardHealth(): BoardHealth[] {
+  return [
+    {
+      board_id: 3,
+      provider: "greenhouse",
+      board: "acme",
+      company: "Acme",
+      status: "down",
+      problem: "failing",
+      reason: "Every crawl has failed for 26 hours (3 in a row).",
+      action: "remove_or_revalidate",
+      consecutive_failures: 3,
+      failing_for_seconds: 93600,
+      last_crawled_at: "2026-11-17T08:00:00",
+      last_status: "failed",
+      posting_count: 41,
+    },
+    {
+      board_id: 5,
+      provider: "lever",
+      board: "globex",
+      company: "Globex",
+      status: "degraded",
+      problem: "emptied",
+      reason: "The last crawl listed no postings, though 30 were listed in the last 7 days.",
+      action: "remove_or_revalidate",
+      consecutive_failures: 0,
+      failing_for_seconds: 0,
+      last_crawled_at: "2026-11-17T09:00:00",
+      last_status: "ok",
+      posting_count: 0,
+      recent_postings: 30,
+    },
+    {
+      board_id: 8,
+      provider: "ashby",
+      board: "initech",
+      company: "Initech",
+      status: "healthy",
+      consecutive_failures: 0,
+      failing_for_seconds: 0,
+      last_crawled_at: "2026-11-17T09:00:00",
+      last_status: "ok",
+      posting_count: 12,
     },
   ];
 }

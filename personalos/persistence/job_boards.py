@@ -24,10 +24,18 @@ import logging
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from personalos.domain.discovery import CrawlSchedule, next_crawl_at
+from personalos.domain.board_health import (
+    DEFAULT_EMPTY_BOARD_MIN_POSTINGS,
+    DEFAULT_FAILING_AFTER_SECONDS,
+    EMPTY_BOARD_LOOKBACK,
+    DiscoveryHealth,
+    assess_discovery,
+)
+from personalos.domain.discovery import DEFAULT_SCHEDULE, CrawlSchedule, next_crawl_at
 from personalos.domain.errors import Conflict, NotFound, ValidationFailed
 from personalos.domain.job_boards import (
     DEFAULT_CRAWL_INTERVAL_SECONDS,
@@ -41,7 +49,7 @@ from personalos.domain.job_boards import (
     robots_url,
 )
 from personalos.domain.ownership import Access, ActorScope, owner_of
-from personalos.persistence.models import JobBoardModel
+from personalos.persistence.models import JobBoardModel, JobPostingModel
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +103,94 @@ class SqlJobBoardStore:
         finally:
             session.close()
 
+    def health(
+        self,
+        *,
+        now: datetime | None = None,
+        schedule: CrawlSchedule = DEFAULT_SCHEDULE,
+        failing_after_seconds: float = DEFAULT_FAILING_AFTER_SECONDS,
+        empty_min_postings: int = DEFAULT_EMPTY_BOARD_MIN_POSTINGS,
+    ) -> DiscoveryHealth:
+        """Every enabled board's health and the crawl lag (`personalos.domain.board_health`).
+
+        For a board whose last crawl answered with no postings, how many it
+        listed in the lookback window is read from `job_postings`, so a
+        sudden drop to zero can be told from a board that was always empty.
+        """
+        now = now or self.clock()
+        boards = self.boards(enabled_only=True)
+        empty = [
+            board
+            for board in boards
+            if board.last_status is CrawlStatus.OK and board.posting_count == 0
+        ]
+        recent: dict[int, int] = {}
+        if empty:
+            session = self.session_factory()
+            try:
+                since = now - EMPTY_BOARD_LOOKBACK
+                for board in empty:
+                    recent[board.id] = (
+                        session.query(func.count(JobPostingModel.id))
+                        .filter(
+                            JobPostingModel.source == board.provider.value,
+                            JobPostingModel.board == board.token,
+                            JobPostingModel.last_seen_at >= since,
+                        )
+                        .scalar()
+                        or 0
+                    )
+            finally:
+                session.close()
+        return assess_discovery(
+            boards,
+            now,
+            schedule=schedule,
+            failing_after_seconds=failing_after_seconds,
+            recent_postings=recent,
+            empty_min_postings=empty_min_postings,
+        )
+
     # --- Writes --------------------------------------------------------------
+
+    def revalidated(
+        self,
+        board_id: int,
+        *,
+        found: bool,
+        posting_count: int | None,
+        access: Access,
+        include_unowned: bool = False,
+    ) -> JobBoard:
+        """Record a fresh probe of a board the caller may manage.
+
+        Found: the board answers again. Its failures are cleared and its list
+        validators dropped, so it is due on its plain interval after its last
+        crawl (straight away, for one that has been failing a while) and that
+        crawl lists everything afresh. Not found: it is marked so, and stays
+        down until it is removed or found again.
+        """
+        session = self.session_factory()
+        try:
+            row = _managed(session, board_id, access, include_unowned)
+            if found:
+                row.last_status = CrawlStatus.OK.value
+                row.consecutive_failures = 0
+                if posting_count is not None:
+                    row.posting_count = posting_count
+                row.etag = None
+                row.last_modified = None
+            else:
+                row.last_status = CrawlStatus.NOT_FOUND.value
+                row.consecutive_failures = max(row.consecutive_failures or 0, 1)
+            row.updated_at = self.clock()
+            session.commit()
+            return _board(row)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def create(
         self,

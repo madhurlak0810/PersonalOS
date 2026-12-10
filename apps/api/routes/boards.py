@@ -12,6 +12,13 @@
   enabling a Workday site that has no acknowledgement needs
   `{"acknowledge_terms": true}`.
 - `DELETE /v1/boards/{id}` removes one.
+- `POST /v1/boards/{id}/validate` asks the provider about a board again: the
+  remedy for a degraded one. A board that answers has its failures cleared
+  and is crawled afresh on its next turn; one the provider no longer has is
+  marked `not_found`. An unreachable provider is a 502, and nothing changes.
+- `GET /v1/boards/health` gives each enabled board's health and the crawl
+  lag (`personalos.domain.board_health`). The integrations and failures
+  views show the same, read through `get_board_health`.
 - `GET /v1/boards/resolve?company=` returns candidate boards for a company,
   found by trying a few slugs against the four public APIs, for the caller to
   confirm with `POST /v1/boards`. It adds nothing.
@@ -22,12 +29,16 @@ disable or remove the boards it added; a token with `admin` may change any,
 including those imported from the environment. Anyone else's board is a 404.
 """
 
+from collections.abc import Callable
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, Path, Query, Response
 from pydantic import BaseModel, ConfigDict
 
 from apps.api.auth import current_access, current_principal
-from personalos.bootstrap import build_job_board_registry
+from personalos.bootstrap import build_discovery_health, build_job_board_registry
 from personalos.domain.auth import Principal, Scope
+from personalos.domain.board_health import BoardHealth, DiscoveryHealth
 from personalos.domain.job_boards import BoardCandidate, BoardProvider, JobBoard, JobBoardInput
 from personalos.domain.ownership import ActorScope
 from personalos.executor.job_boards import JobBoardRegistry
@@ -62,6 +73,27 @@ def get_job_board_registry() -> JobBoardRegistry:
     return build_job_board_registry(SessionLocal)
 
 
+class BoardHealthResponse(BaseModel):
+    """Every enabled board's health, worst first, and how far behind the crawl is."""
+
+    lag_seconds: float
+    boards: list[BoardHealth]
+
+
+def get_board_health() -> Callable[[], DiscoveryHealth]:
+    """FastAPI dependency: reads board health now, as the board gauges do."""
+    read = build_discovery_health(SessionLocal)
+    return lambda: read(datetime.utcnow())
+
+
+def boards_by_health(health: DiscoveryHealth) -> list[BoardHealth]:
+    """Unhealthy boards first (worst first), then the healthy ones by id."""
+    unhealthy = health.unhealthy()
+    return unhealthy + sorted(
+        (board for board in health.boards if board.healthy), key=lambda board: board.board_id
+    )
+
+
 def _manages_every_board(principal: Principal) -> bool:
     return principal.has(Scope.ADMIN)
 
@@ -77,6 +109,13 @@ def list_boards(
     if enabled is False:
         boards = [board for board in boards if not board.enabled]
     return JobBoardsResponse(boards=boards)
+
+
+@router.get("/boards/health", response_model=BoardHealthResponse)
+def board_health(read: Callable[[], DiscoveryHealth] = Depends(get_board_health)):
+    """Each enabled board's health, unhealthy ones first, and the crawl lag."""
+    health = read()
+    return BoardHealthResponse(lag_seconds=health.lag_seconds, boards=boards_by_health(health))
 
 
 @router.get("/boards/resolve", response_model=BoardCandidatesResponse)
@@ -131,6 +170,19 @@ def disable_board(
     )
 
 
+@router.post("/boards/{board_id}/validate", response_model=JobBoard)
+async def validate_board(
+    board_id: int = Path(ge=1),
+    registry: JobBoardRegistry = Depends(get_job_board_registry),
+    principal: Principal = Depends(current_principal),
+    access: ActorScope = Depends(current_access),
+):
+    """Ask the provider about a board again, and record what it said."""
+    return await registry.revalidate(
+        board_id, access=access, include_unowned=_manages_every_board(principal)
+    )
+
+
 @router.delete("/boards/{board_id}", response_model=JobBoard)
 def remove_board(
     board_id: int = Path(ge=1),
@@ -142,4 +194,4 @@ def remove_board(
     return registry.remove(board_id, access=access, include_unowned=_manages_every_board(principal))
 
 
-__all__ = ["router", "get_job_board_registry"]
+__all__ = ["boards_by_health", "get_board_health", "get_job_board_registry", "router"]

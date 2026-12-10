@@ -8,7 +8,12 @@ The local quick start (`IMPLEMENTATION_GUIDE.md`) and its smoke test
   through the tool gateway, so every search is a recorded policy decision;
 - the draft writer inside `packet_builder`: `ExtractiveDraftWriter`, which
   restates the selected evidence verbatim, so the packet step completes
-  without `LLM_GATEWAY_CONFIG` and every draft passes the grounding check.
+  without `LLM_GATEWAY_CONFIG` and every draft passes the grounding check;
+- the background crawl's board reads: `FixtureBoardLister`, which serves
+  `SAMPLE_POSTINGS` for any registered board (a `broken-*` board fails, a
+  `gone-*` one is not found), still through the tool gateway. So discovery,
+  its metrics and the Discovery dashboard work offline; the observability
+  smoke test registers fixture boards and checks every panel has data.
 
 Everything else -- policy, persistence, checkpoints, approvals, the outbox --
 is the real wiring, which is the point: a search started through the API
@@ -18,6 +23,7 @@ retryable `PortNotConfigured` naming `application_submitter`.
 """
 
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import Any
 
 from apps.worker.graphs import build_worker_graphs as build_default_worker_graphs
@@ -32,7 +38,7 @@ from personalos.bootstrap import (
 from personalos.domain.artifacts import ArtifactType, DraftProposal, DraftSegment
 from personalos.domain.job_search import EvidenceRecord, NormalizedPosting, SearchProfile
 from personalos.persistence.leases import DEFAULT_LEASE_TTL_SECONDS
-from personalos.providers.fake import FakeJobProvider
+from personalos.providers.fake import FakeJobProvider, FixtureBoardLister
 
 #: The fake board's name, as it appears on postings and policy decisions.
 FAKE_BOARD = "fakeboard"
@@ -104,7 +110,7 @@ def build_worker_graphs(
     """The default worker graphs, searching the fake board and drafting extractively."""
     policy = build_policy_engine(session_factory)
     embedder: Any = build_embedder() or NotConfiguredEmbedder()
-    return build_default_worker_graphs(
+    graphs = build_default_worker_graphs(
         session_factory,
         overrides={
             "providers": build_job_providers(
@@ -116,6 +122,7 @@ def build_worker_graphs(
         },
         lease_ttl_seconds=lease_ttl_seconds,
     )
+    return replace(graphs, board_lister=FixtureBoardLister(SAMPLE_POSTINGS))
 
 
 __all__ = ["FAKE_BOARD", "SAMPLE_POSTINGS", "ExtractiveDraftWriter", "build_worker_graphs"]

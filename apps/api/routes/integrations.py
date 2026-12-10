@@ -7,7 +7,10 @@
   job board, the embedder, each local model server), with its health
   (`healthy`, `degraded` or `down`), the reason, `last_success_at`, the last
   error (redacted) and the `action` that fixes it: `reconnect` or `retry`.
-  It works before anything is configured.
+  Under `boards`, each enabled job board's health
+  (`personalos.domain.board_health`), unhealthy ones first, each with the
+  action `remove_or_revalidate` while it is not healthy. It works before
+  anything is configured.
 - `POST /v1/integrations/google/connect` begins a consent flow and returns the
   `authorization_url` to open in a browser. With no body it is read-only;
   `{"enable": ["gmail.send"]}` asks for a write capability, and is refused
@@ -39,12 +42,16 @@ mounted from `callback_router` so `apps.api.main` can leave it out of the
 bearer dependency, and `tests/unit/test_api_auth.py` names it explicitly.
 """
 
+from collections.abc import Callable
+
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from apps.api.auth import current_access, current_principal, requires_scope
+from apps.api.routes.boards import boards_by_health, get_board_health
 from personalos.bootstrap import build_google_connection_reader, build_google_connector
 from personalos.domain.auth import Principal, Scope
+from personalos.domain.board_health import BoardHealth, DiscoveryHealth
 from personalos.domain.failures import IntegrationHealth
 from personalos.domain.health import GOOGLE, GOOGLE_INTEGRATIONS
 from personalos.domain.integrations import (
@@ -69,6 +76,8 @@ class IntegrationsResponse(BaseModel):
     """Every integration's connection state."""
 
     integrations: list[IntegrationStatus]
+    #: Each enabled job board's health, unhealthy ones first.
+    boards: list[BoardHealth] = Field(default_factory=list)
 
 
 class GoogleConnectRequest(BaseModel):
@@ -117,13 +126,16 @@ def list_integrations(
     reader: GoogleConnectionReader = Depends(get_google_connection_reader),
     principal: Principal = Depends(current_principal),
     access: ActorScope = Depends(current_access),
+    board_health: Callable[[], DiscoveryHealth] = Depends(get_board_health),
 ):
     """Every integration's connection and health state. Never includes token material."""
     google = reader.status(access=access, include_unowned=principal.has(Scope.ADMIN))
     others = [
         _status(health, google) for health in reader.health.all() if health.provider != GOOGLE
     ]
-    return IntegrationsResponse(integrations=[google, *others])
+    return IntegrationsResponse(
+        integrations=[google, *others], boards=boards_by_health(board_health())
+    )
 
 
 def _status(health: IntegrationHealth, google: IntegrationStatus) -> IntegrationStatus:

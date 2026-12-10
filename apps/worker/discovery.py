@@ -75,6 +75,8 @@ from personalos.domain.discovery import (
 from personalos.domain.job_boards import BoardProvider, CrawlStatus, JobBoard
 from personalos.domain.job_search import NormalizedPosting, PersistedPosting
 from personalos.graphs.job_search import PostingNormalizer
+from personalos.observability import metrics
+from personalos.observability.metrics import FetchOutcome, Metric, PostingChange
 
 logger = logging.getLogger(__name__)
 
@@ -310,11 +312,18 @@ class CrawlLoop:
             await asyncio.to_thread(
                 self.store.finish_crawl, board.id, CrawlStatus.FAILED, now=claimed_at
             )
+            record_fetch(board, FetchOutcome.FAILED)
             return CrawlOutcome(board.id, FAILED, CrawlStatus.FAILED, error=str(exc))
 
         if listing.status is not CrawlStatus.OK:
             await asyncio.to_thread(
                 self.store.finish_crawl, board.id, listing.status, now=claimed_at
+            )
+            record_fetch(
+                board,
+                FetchOutcome.NOT_FOUND
+                if listing.status is CrawlStatus.NOT_FOUND
+                else FetchOutcome.FAILED,
             )
             return CrawlOutcome(board.id, CRAWLED, listing.status)
 
@@ -347,7 +356,7 @@ class CrawlLoop:
             etag=listing.etag,
             last_modified=listing.last_modified,
         )
-        return CrawlOutcome(
+        outcome = CrawlOutcome(
             board.id,
             CRAWLED,
             listing.status,
@@ -359,6 +368,9 @@ class CrawlLoop:
             reopened=len(getattr(result, "reopened", ()))
             + sum(1 for item in persisted if item.reopened),
         )
+        record_fetch(board, FetchOutcome.NOT_MODIFIED if listing.not_modified else FetchOutcome.OK)
+        record_postings(board, outcome)
+        return outcome
 
     async def _known(self, board: JobBoard) -> KnownPostings:
         """The board's seen-set: from Redis when it has one, else from its Postgres mirror."""
@@ -394,6 +406,53 @@ class CrawlLoop:
                 await self.seen_sets.forget(board.id)
             except Exception:  # noqa: BLE001
                 pass
+
+
+def record_fetch(board: JobBoard, outcome: FetchOutcome) -> None:
+    """Count one read of `board`. Labelled by provider only: never the token or company."""
+    metrics.add(Metric.DISCOVERY_FETCHES, provider=board.provider, outcome=outcome)
+
+
+def record_postings(board: JobBoard, outcome: CrawlOutcome) -> None:
+    """Count what one successful crawl of `board` did to the catalog, by change."""
+    changes = {
+        PostingChange.NEW: outcome.created,
+        PostingChange.UPDATED: outcome.changed + outcome.reopened,
+        PostingChange.CLOSED: outcome.closed,
+    }
+    for change, count in changes.items():
+        if count:
+            metrics.add(Metric.DISCOVERY_POSTINGS, count, provider=board.provider, change=change)
+
+
+def prime_discovery_metrics() -> None:
+    """Start the discovery counters at zero for every provider, outcome, change and verdict.
+
+    So the Discovery dashboard and its error rate read 0, not no data, before
+    the first board fails or the first match is stored.
+    """
+    from personalos.domain.job_search import Recommendation
+
+    metrics.prime(
+        Metric.DISCOVERY_FETCHES,
+        (
+            {"provider": provider, "outcome": outcome}
+            for provider in BoardProvider
+            for outcome in FetchOutcome
+        ),
+    )
+    metrics.prime(
+        Metric.DISCOVERY_POSTINGS,
+        (
+            {"provider": provider, "change": change}
+            for provider in BoardProvider
+            for change in PostingChange
+        ),
+    )
+    metrics.prime(
+        Metric.DISCOVERY_MATCHES,
+        ({"recommendation": recommendation} for recommendation in Recommendation),
+    )
 
 
 def next_known(
@@ -554,5 +613,8 @@ __all__ = [
     "build_discovery",
     "build_discovery_state",
     "next_known",
+    "prime_discovery_metrics",
+    "record_fetch",
+    "record_postings",
     "schedule_from_settings",
 ]

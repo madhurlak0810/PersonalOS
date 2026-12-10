@@ -77,12 +77,18 @@ they query its `_bucket`, `_sum` and `_count` series.
 | `personalos_integration_health_checks_total` | `personalos.integration.health.checks` | counter | — | `integration`, `status`, `source` | any | Integration health outcomes recorded, by integration, status and source |
 | `personalos_integration_health_transitions_total` | `personalos.integration.health.transitions` | counter | — | `integration`, `from_status`, `status` | any | Integration health state changes |
 | `personalos_integration_health_status` | `personalos.integration.health.status` | gauge | — | `integration` | any | Integration health: 0 healthy, 1 degraded, 2 down |
+| `personalos_discovery_fetches_total` | `personalos.discovery.fetches` | counter | — | `provider`, `outcome` | worker | Job board reads by the background crawl, by provider and outcome (ok, not_modified, failed, not_found) |
+| `personalos_discovery_postings_total` | `personalos.discovery.postings` | counter | — | `provider`, `change` | worker | Postings the crawl stored or closed, by provider and change (new, updated, closed) |
+| `personalos_discovery_matches_total` | `personalos.discovery.matches` | counter | — | `recommendation` | worker | Tracked posting matches scored and stored, by recommendation (APPLY, MAYBE, SKIP) |
 | `personalos_worker_queue_depth` | `personalos.worker.queue.depth` | gauge | — | `state` | state | Workflow commands not yet settled, by state (pending, in_progress) |
 | `personalos_outbox_backlog` | `personalos.outbox.backlog` | gauge | — | `state` | state | Outbox events (other than workflow commands) not yet delivered, by state |
 | `personalos_outbox_oldest_pending_age_seconds` | `personalos.outbox.oldest_pending.age` | gauge | s | — | state | Age of the oldest undelivered outbox event; 0 when there is none |
 | `personalos_outbox_parked` | `personalos.outbox.parked` | gauge | — | `status` | state | Outbox events parked for an operator, by status (dead_letter, quarantined) |
 | `personalos_workflows_active` | `personalos.workflows.active` | gauge | — | — | state | Workflows with a thread running or a command queued |
 | `personalos_workflows_stalled` | `personalos.workflows.stalled` | gauge | — | `reason` | state | Stalled workflows, by reason (no_progress, approval_overdue); 0 when none |
+| `personalos_discovery_board_lag_seconds` | `personalos.discovery.board.lag` | gauge | s | — | state | How long the most overdue enabled job board has been due a crawl; 0 when none is |
+| `personalos_discovery_boards_failing` | `personalos.discovery.boards.failing` | gauge | — | `provider` | state | Enabled job boards whose every crawl has failed for DISCOVERY_BOARD_FAILING_SECONDS, by provider |
+| `personalos_discovery_boards_emptied` | `personalos.discovery.boards.emptied` | gauge | — | `provider` | state | Enabled job boards whose last crawl listed no postings after listing many that week, by provider |
 | `personalos_workflow_stalled_for_seconds` | `personalos.workflow.stalled_for` | gauge | s | `workflow_id`, `reason` | state | How long each stalled workflow has gone without progress (only stalled ones) |
 <!-- metrics-catalog:end -->
 
@@ -102,7 +108,11 @@ Label values:
 | `outcome` (approvals) | `APPROVED`, `DENIED_BY_USER`, `EXPIRED` |
 | `outcome` (models) | `ok`, `schema_invalid`, `error` |
 | `step_class` | `quick`, `long_running` ([below](#quick-and-long-running-steps)) |
-| `provider` | `rules`, `anthropic`, `ollama`, `openai_compatible`, `unknown` |
+| `provider` (models) | `rules`, `anthropic`, `ollama`, `openai_compatible`, `unknown` |
+| `provider` (discovery) | `greenhouse`, `lever`, `ashby`, `workday` |
+| `outcome` (discovery fetches) | `ok`, `not_modified` (a `304`), `failed`, `not_found` |
+| `change` | `new`, `updated` (content changed, or a closed posting listed again), `closed` |
+| `recommendation` | `APPLY`, `MAYBE`, `SKIP` |
 | `reason` | `no_progress`, `approval_overdue` |
 | `state` | `pending`, `in_progress` |
 | `status` (outbox) | `dead_letter`, `quarantined` |
@@ -111,7 +121,8 @@ Label values:
 Counters of rare events start at zero when the worker starts, so a rate over
 them is 0 rather than no data. These are each graph's run outcomes, each
 command kind's outcomes, each retry source, and the delivery outcomes (under
-`event_type="any"`).
+`event_type="any"`). With discovery on, so do the discovery counters: every
+provider's fetch outcomes and posting changes, and every recommendation.
 
 ## Labels and what may never be in them
 
@@ -156,6 +167,42 @@ Waiting for a person to answer an approval before it expires is not a stall.
 A stalled workflow that moves again drops out of the next sample, and the
 alert clears.
 
+## Discovery
+
+The background crawl (`apps/worker/discovery.py`) and tracked matching
+record four series, all labelled by provider, outcome, change or
+recommendation and nothing else. A board's token, its company and the
+postings' text are never a label:
+
+- `personalos.discovery.fetches{provider, outcome}`: one per board read.
+- `personalos.discovery.postings{provider, change}`: postings each
+  successful crawl stored new, updated or closed.
+- `personalos.discovery.board.lag`: how long the most overdue enabled board
+  has been due (`next_crawl_at`). The API samples it from `job_boards`, so it
+  keeps rising while every worker is down.
+- `personalos.discovery.matches{recommendation}`: tracked matches stored.
+
+Two more gauges, also sampled by the API, drive the board alerts:
+`personalos.discovery.boards.failing{provider}` counts enabled boards whose
+every crawl has failed for `DISCOVERY_BOARD_FAILING_SECONDS` (default a day).
+How long a board has failed is worked out from `consecutive_failures` and
+`last_crawled_at`, since the failed crawls were spaced by the backed-off
+interval. `personalos.discovery.boards.emptied{provider}` counts boards whose
+last crawl listed nothing although they listed at least
+`DISCOVERY_EMPTY_BOARD_MIN_POSTINGS` (default 10) in the week before.
+Workday sites report no total, so they are never counted as emptied.
+
+Which boards they are, and what to do about them, is in the API:
+`GET /v1/integrations` and `GET /v1/failures/integrations` list each
+unhealthy board under `boards`, with the reason and the action
+`remove_or_revalidate` (`DELETE /v1/boards/{id}` or
+`POST /v1/boards/{id}/validate`). The operator UI's Integrations page shows
+them with both buttons.
+
+The contract test keeps a list of these documented discovery metrics. It
+fails if one is renamed or removed in the catalog, in this document, or on
+the Discovery dashboard.
+
 ## Quick and long-running steps
 
 Step latency is charted in two panels, because a quick step that slows down
@@ -177,6 +224,7 @@ Grafana loads the files read-only into a **PersonalOS** folder:
 | Workflows | active and stalled workflows, throughput by graph and outcome, completion rate, run duration, approval wait, step latency for quick and long-running steps |
 | Worker and outbox | command queue depth, commands settled, retries by source, dead letters and quarantined events, outbox backlog, oldest pending event, deliveries by outcome |
 | Models and integrations | model latency, error rate and calls per provider; integration health (Phase J8), check outcomes and transitions |
+| Discovery | board fetches by provider and outcome, fetch error rate per provider, postings found per crawl, postings stored by change, crawl lag, failing and emptied boards, matches by recommendation |
 
 Every dashboard starts with a **Firing alerts** table.
 

@@ -108,6 +108,12 @@ class Settings(BaseSettings):
     # Slower spacing for particular hosts, in seconds, as JSON:
     # {"boards-api.greenhouse.io": 1.0}. Never faster than the adapter's own.
     discovery_host_intervals: dict[str, float] = {}
+    # Board health (`personalos.domain.board_health`): a board whose every
+    # crawl has failed for this long is down, and DiscoveryBoardFailing fires.
+    discovery_board_failing_seconds: float = 24 * 3600
+    # A board that listed at least this many postings in the last week and
+    # then lists none is flagged (DiscoveryBoardEmptied).
+    discovery_empty_board_min_postings: int = 10
 
     # Tracked alignment (`personalos.retrieval.posting_matches`): the worker
     # scores each discovered or changed posting against every candidate with

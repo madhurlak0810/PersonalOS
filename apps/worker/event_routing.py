@@ -57,7 +57,7 @@ from personalos.observability import tracing
 from personalos.observability.tracing import Attr
 from personalos.persistence.event_correlation import WaitingThread
 from personalos.persistence.event_inbox import Consumption, IdempotentConsumer
-from personalos.persistence.posting_matches import SqlPostingMatchStore
+from personalos.persistence.posting_matches import SqlPostingMatchStore, record_matches
 from personalos.persistence.repositories import ApplicationRepository
 from personalos.persistence.workflow_commands import (
     DuplicateWorkflowCommand,
@@ -457,6 +457,8 @@ class PostingMatchHandler:
             return sum(1 for outcome in outcomes if outcome.match is not None)
 
         consumed = self.consumer.consume(envelope, record)
+        if consumed.applied:
+            record_matches(outcomes)
         if consumed.applied and consumed.result:
             logger.info(
                 "%s %s scored for %d candidate(s)",

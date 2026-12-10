@@ -15,6 +15,8 @@ call, so the two cannot disagree about the rules:
   boards it added; `include_unowned` (an `admin` token, or the CLI acting for
   the install) may change any, including the ones seeded from the
   environment.
+- **A degraded board can be re-validated.** `revalidate` reads it once more
+  and records what the provider said (`personalos.domain.board_health`).
 - **Resolution only proposes.** `resolve` returns candidates; nothing is
   added until a person confirms one with `add`.
 
@@ -26,7 +28,7 @@ nothing anywhere but this table.
 
 from collections.abc import Iterable
 
-from personalos.domain.errors import Conflict, ValidationFailed
+from personalos.domain.errors import Conflict, NotFound, ValidationFailed
 from personalos.domain.job_boards import (
     BoardCandidate,
     BoardProbe,
@@ -126,6 +128,30 @@ class JobBoardRegistry:
     def remove(self, board_id: int, *, access: Access, include_unowned: bool = False) -> JobBoard:
         """Forget a board. One still named in the environment comes back on the next seed."""
         return self.store.remove(board_id, access=access, include_unowned=include_unowned)
+
+    async def revalidate(
+        self, board_id: int, *, access: Access, include_unowned: bool = False
+    ) -> JobBoard:
+        """Ask the provider about a registered board again, and record the answer.
+
+        The remedy offered for a degraded board (`personalos.domain.board_health`).
+        A board that answers has its failures cleared and is crawled afresh
+        on its next turn; one the provider no longer has is marked
+        `not_found`. Raises `NotFound` for a board the caller may not manage,
+        and `BoardUnreachable` (nothing recorded) when the provider could not
+        be asked.
+        """
+        board = self.store.get(board_id)
+        if board is None:
+            raise NotFound(f"job board {board_id} not found")
+        result = await self.probe.probe(board.provider, board.token)
+        return self.store.revalidated(
+            board_id,
+            found=result is not None,
+            posting_count=result.posting_count if result is not None else None,
+            access=access,
+            include_unowned=include_unowned,
+        )
 
     def seed(self, seeds: Iterable[BoardSeed]) -> SeedReport:
         """Import the environment's boards, once (`SqlJobBoardStore.seed`)."""

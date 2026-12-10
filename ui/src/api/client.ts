@@ -50,6 +50,8 @@ export type RetryResponse = components["schemas"]["RetryResponse"];
 export type DismissResponse = components["schemas"]["DismissResponse"];
 export type IntegrationStatus = components["schemas"]["IntegrationStatus"];
 export type IntegrationHealth = components["schemas"]["IntegrationHealth"];
+export type BoardHealth = components["schemas"]["BoardHealth"];
+export type JobBoard = components["schemas"]["JobBoard"];
 export type PostingMatch = components["schemas"]["PostingMatch"];
 export type PostingMatchPage = components["schemas"]["PostingMatchPage"];
 export type Recommendation = components["schemas"]["Recommendation"];
@@ -447,6 +449,34 @@ export function createApiClient({ baseUrl, token, fetch: fetchImpl }: ApiClientO
       const { data, error, response } = await client.GET("/v1/integrations");
       if (data === undefined) throw toApiError(response, error);
       return withholdSecrets(data.integrations ?? []);
+    },
+
+    /**
+     * Each enabled job board's health, unhealthy ones first (Phase O). A board
+     * that is not healthy carries `action: "remove_or_revalidate"`.
+     */
+    async listBoardHealth(): Promise<Guarded<BoardHealth[]>> {
+      const { data, error, response } = await client.GET("/v1/boards/health");
+      if (data === undefined) throw toApiError(response, error);
+      return withholdSecrets(data.boards ?? []);
+    },
+
+    /** Ask the provider about a board again; a board that answers is crawled afresh. */
+    async validateBoard(boardId: number): Promise<JobBoard> {
+      const { data, error, response } = await client.POST("/v1/boards/{board_id}/validate", {
+        params: { path: { board_id: boardId } },
+      });
+      if (data === undefined) throw toApiError(response, error);
+      return data;
+    },
+
+    /** Stop watching a board. Returns what was removed. */
+    async removeBoard(boardId: number): Promise<JobBoard> {
+      const { data, error, response } = await client.DELETE("/v1/boards/{board_id}", {
+        params: { path: { board_id: boardId } },
+      });
+      if (data === undefined) throw toApiError(response, error);
+      return data;
     },
 
     /**

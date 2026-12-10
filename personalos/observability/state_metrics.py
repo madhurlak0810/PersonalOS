@@ -25,7 +25,12 @@ What each gauge reports:
   `personalos.workflow.stalled_for{workflow_id, reason}` for each stalled
   workflow only -- the series an alert names the workflow from;
 - `personalos.integration.health.status{integration}` for each stored
-  integration, beside what the worker reports from memory.
+  integration, beside what the worker reports from memory;
+- with discovery on, `personalos.discovery.board.lag` (0 when no board is
+  overdue), and `personalos.discovery.boards.failing{provider}` and
+  `personalos.discovery.boards.emptied{provider}` for every provider, zeros
+  included. Sampled here rather than in the worker, so crawl lag still rises
+  -- and alerts -- while every worker is down.
 """
 
 import asyncio
@@ -103,6 +108,9 @@ class StateMetricsSampler:
             (Metric.WORKFLOWS_STALLED, self._stalled_counts),
             (Metric.WORKFLOW_STALLED_FOR, self._stalled_workflows),
             (Metric.INTEGRATION_HEALTH_STATUS, self._integrations),
+            (Metric.DISCOVERY_BOARD_LAG, self._board_lag),
+            (Metric.DISCOVERY_BOARDS_FAILING, self._boards_failing),
+            (Metric.DISCOVERY_BOARDS_EMPTIED, self._boards_emptied),
         ]
         self._unregister = [metrics.register_gauge(spec, source) for spec, source in sources]
         return self
@@ -156,6 +164,24 @@ class StateMetricsSampler:
             (STATUS_VALUES.get(status, 2), {"integration": integration})
             for integration, status in snapshot.integrations.items()
         ]
+
+    def _board_lag(self) -> Sample:
+        snapshot = self.latest
+        if snapshot is None or snapshot.discovery is None:
+            return []
+        return [(snapshot.discovery.lag_seconds, {})]
+
+    def _boards_failing(self) -> Sample:
+        snapshot = self.latest
+        if snapshot is None or snapshot.discovery is None:
+            return []
+        return _by("provider", snapshot.discovery.failing_by_provider())
+
+    def _boards_emptied(self) -> Sample:
+        snapshot = self.latest
+        if snapshot is None or snapshot.discovery is None:
+            return []
+        return _by("provider", snapshot.discovery.emptied_by_provider())
 
 
 def _by(label: str, counts: Mapping[str, int]) -> Sample:

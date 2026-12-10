@@ -8,6 +8,7 @@ import {
   API,
   FAILED_WORKFLOW_ID,
   TOKEN,
+  boardHealth,
   failure,
   failures,
   fakeApi,
@@ -160,6 +161,19 @@ describe("a workflow's failures", () => {
     expect(banner).toHaveTextContent("gmail (degraded: the refresh token was revoked)");
     expect(banner).toHaveTextContent("greenhouse (down: timed out)");
     expect(banner).not.toHaveTextContent("ollama");
+  });
+
+  it("names degraded job boards next to the failures, with remove or re-validate", async () => {
+    const api = fakeApi({
+      [LIST]: () => json(failures([failure()])),
+      "GET /v1/integrations": () => json({ integrations: [] }),
+      "GET /v1/boards/health": () => json({ lag_seconds: 0, boards: boardHealth() }),
+    });
+    renderFailures(api.fetch);
+
+    const banner = await screen.findByTestId("boards-degraded");
+    expect(banner).toHaveTextContent("greenhouse/acme (down)");
+    expect(banner).toHaveTextContent("Remove or re-validate");
   });
 
   it("withholds a credential that reached the error text", async () => {

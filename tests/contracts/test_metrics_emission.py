@@ -28,7 +28,11 @@ import pytest
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 from apps.worker.main import WorkerGraphs, build_worker, prime_worker_metrics
-from personalos.bootstrap import build_event_outbox, build_workflow_command_queue
+from personalos.bootstrap import (
+    build_discovery_health,
+    build_event_outbox,
+    build_workflow_command_queue,
+)
 from personalos.domain.checkpoints import ConditionKind
 from personalos.domain.job_search import ActionKind, ApprovalRequest
 from personalos.domain.operational_state import StallReason
@@ -90,6 +94,9 @@ def _state_sampler(factory, now) -> tuple[StateMetricsSampler, OperationalStateR
         stall_after=STALL_AFTER,
         approval_grace=GRACE,
         clock=lambda: now(),
+        # As `build_operational_state_reader` wires it with discovery on: the
+        # Discovery dashboard's lag and board gauges.
+        discovery=build_discovery_health(factory),
     )
     return StateMetricsSampler(state.snapshot).install(), state
 

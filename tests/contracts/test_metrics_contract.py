@@ -14,6 +14,10 @@ the names are checked here, in four directions:
   somewhere in the code.
 - Every alert has a summary and a runbook section in docs/ALERTS.md; every
   long-running step is a registered node; the dashboard JSON is current.
+- The discovery metrics (Phase O) are pinned by name and labels in
+  `DISCOVERY_METRICS`: each must stay in the catalog, in the docs and on the
+  Discovery dashboard, labelled only by provider, outcome, change or
+  recommendation. Renaming or removing one without updating this list fails.
 
 The last tests show the checks bite: a catalog with one metric renamed, or a
 doc with one row removed, is reported.
@@ -45,6 +49,21 @@ _ADDED_LABELS = frozenset({"job", "instance", "le"})
 #: Prometheus' own alert series, and its labels.
 _ALERTS_SERIES = "ALERTS"
 _ALERTS_LABELS = frozenset({"alertname", "alertstate", "severity"})
+
+#: The discovery metrics docs/METRICS.md promises, with their labels. A
+#: rename or removal must change this list too, on purpose.
+DISCOVERY_METRICS: dict[str, tuple[str, ...]] = {
+    "personalos.discovery.fetches": ("provider", "outcome"),
+    "personalos.discovery.postings": ("provider", "change"),
+    "personalos.discovery.board.lag": (),
+    "personalos.discovery.matches": ("recommendation",),
+    "personalos.discovery.boards.failing": ("provider",),
+    "personalos.discovery.boards.emptied": ("provider",),
+}
+#: The only labels a discovery metric may have: never a board token, a
+#: company, posting text or anything about a person.
+DISCOVERY_LABELS = frozenset({"provider", "outcome", "change", "recommendation"})
+DISCOVERY_DASHBOARD = "personalos-discovery"
 
 _SERIES = re.compile(r"\b(personalos_[a-z0-9_]+|ALERTS)\b")
 _GROUPING = re.compile(r"\b(?:by|without)\s*\(([^)]*)\)")
@@ -149,6 +168,36 @@ def all_queries() -> list[tuple[str, str]]:
     return queries
 
 
+def discovery_problems(catalog: tuple[MetricSpec, ...], doc_text: str) -> list[str]:
+    """Where a documented discovery metric is missing, renamed, relabelled or off its dashboard."""
+    by_name = {spec.name: spec for spec in catalog}
+    documented = {row[1] for row in _doc_rows(doc_text)}
+    queried = {
+        series
+        for uid, _, expr in build_dashboards.panel_queries()
+        if uid == DISCOVERY_DASHBOARD
+        for series in _SERIES.findall(expr)
+    }
+    problems = []
+    for name, labels in DISCOVERY_METRICS.items():
+        spec = by_name.get(name)
+        if spec is None:
+            problems.append(f"{name} is a documented discovery metric but not in the catalog")
+            continue
+        if spec.labels != labels:
+            problems.append(f"{name} has labels {spec.labels}, documented as {labels}")
+        if f"`{name}`" not in documented:
+            problems.append(f"{name} is not in docs/METRICS.md")
+        if not queried & set(spec.prometheus_series):
+            problems.append(f"{name} is not on the Discovery dashboard")
+    for spec in catalog:
+        if spec.name.startswith("personalos.discovery.") and spec.name not in DISCOVERY_METRICS:
+            problems.append(f"{spec.name} is a discovery metric missing from DISCOVERY_METRICS")
+        if spec.name.startswith("personalos.discovery.") and set(spec.labels) - DISCOVERY_LABELS:
+            problems.append(f"{spec.name} has a label outside {sorted(DISCOVERY_LABELS)}")
+    return problems
+
+
 def dashboard_coverage_problems(catalog: tuple[MetricSpec, ...]) -> list[str]:
     queried = {
         series
@@ -174,6 +223,10 @@ def test_every_series_a_dashboard_or_rule_queries_is_in_the_catalog_with_its_lab
         problem for where, expr in all_queries() for problem in query_problems(where, expr, CATALOG)
     ]
     assert problems == []
+
+
+def test_the_documented_discovery_metrics_are_in_the_catalog_docs_and_dashboard():
+    assert discovery_problems(CATALOG, METRICS_DOC.read_text()) == []
 
 
 def test_every_catalog_metric_is_on_a_dashboard():
@@ -267,6 +320,9 @@ def test_the_required_alerts_exist():
         "ApiErrorRateHigh",
         "IntegrationUnhealthy",
         "OutboxBacklogGrowing",
+        "DiscoveryBoardFailing",
+        "DiscoveryCrawlLagging",
+        "DiscoveryBoardEmptied",
     } <= names
 
 
@@ -318,3 +374,69 @@ def test_a_label_a_metric_does_not_have_fails_the_query_check():
     problems = query_problems("test", "sum by (actor_id) (personalos_workflows_active)", CATALOG)
 
     assert problems == ["test: uses label `actor_id`, which no metric it queries has"]
+
+
+def _without(spec: MetricSpec) -> tuple[MetricSpec, ...]:
+    return tuple(s for s in CATALOG if s is not spec)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        metrics.Metric.DISCOVERY_FETCHES,
+        metrics.Metric.DISCOVERY_POSTINGS,
+        metrics.Metric.DISCOVERY_BOARD_LAG,
+        metrics.Metric.DISCOVERY_MATCHES,
+    ],
+    ids=lambda spec: spec.name,
+)
+def test_renaming_a_discovery_metric_fails_the_contract(spec):
+    catalog = _renamed(spec, spec.name + "_v2")
+    text = METRICS_DOC.read_text()
+
+    assert f"{spec.name} is a documented discovery metric but not in the catalog" in (
+        discovery_problems(catalog, text)
+    )
+    assert any(spec.name in p for p in doc_problems(catalog, text))
+    dashboard = [
+        p
+        for where, expr in all_queries()
+        if where.startswith(f"dashboard {DISCOVERY_DASHBOARD}")
+        for p in query_problems(where, expr, catalog)
+    ]
+    assert any(spec.prometheus_name in p for p in dashboard)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [metrics.Metric.DISCOVERY_FETCHES, metrics.Metric.DISCOVERY_BOARD_LAG],
+    ids=lambda spec: spec.name,
+)
+def test_removing_a_discovery_metric_fails_the_contract(spec):
+    catalog = _without(spec)
+    text = METRICS_DOC.read_text()
+
+    assert f"{spec.name} is a documented discovery metric but not in the catalog" in (
+        discovery_problems(catalog, text)
+    )
+    assert f"`{spec.name}` is documented but not in the catalog" in doc_problems(catalog, text)
+
+
+def test_removing_a_discovery_metric_from_the_docs_fails_the_contract():
+    text = METRICS_DOC.read_text()
+    row = next(line for line in text.splitlines() if "`personalos.discovery.matches`" in line)
+
+    problems = discovery_problems(CATALOG, text.replace(row + "\n", ""))
+
+    assert problems == ["personalos.discovery.matches is not in docs/METRICS.md"]
+
+
+def test_a_discovery_metric_labelled_with_user_content_fails_the_contract():
+    spec = metrics.Metric.DISCOVERY_FETCHES
+    catalog = tuple(
+        dataclasses.replace(s, labels=(*s.labels, "board")) if s is spec else s for s in CATALOG
+    )
+
+    problems = discovery_problems(catalog, METRICS_DOC.read_text())
+
+    assert any("has a label outside" in p and spec.name in p for p in problems)

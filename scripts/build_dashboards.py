@@ -101,6 +101,8 @@ _HEALTH_MAPPINGS = (
 API = "personalos_api_request_duration_seconds"
 RUNS = "personalos_workflow_runs_total"
 MODEL = "personalos_model_request_duration_seconds"
+FETCHES = "personalos_discovery_fetches_total"
+POSTINGS = "personalos_discovery_postings_total"
 
 DASHBOARDS: tuple[Dashboard, ...] = (
     Dashboard(
@@ -404,6 +406,108 @@ DASHBOARDS: tuple[Dashboard, ...] = (
                     ),
                 ),
                 kind="table",
+                width=24,
+            ),
+        ),
+    ),
+    Dashboard(
+        "personalos-discovery",
+        "PersonalOS · Discovery",
+        "The background crawl (Phase O): board reads and errors per provider, postings "
+        "found per crawl, crawl lag, failing and emptied boards, and matches by recommendation.",
+        (
+            FIRING_ALERTS,
+            Panel(
+                "Board fetches per second by provider and outcome",
+                (
+                    Target(
+                        f"sum by (provider, outcome) (rate({FETCHES}[{_RATE}]))",
+                        "{{provider}} {{outcome}}",
+                    ),
+                ),
+                unit="ops",
+                description="ok, not_modified (a 304: nothing changed), failed, not_found.",
+            ),
+            Panel(
+                "Fetch error rate by provider",
+                (
+                    Target(
+                        _ratio_with_zero(
+                            f'rate({FETCHES}{{outcome=~"failed|not_found"}}[{_RATE}])',
+                            f"rate({FETCHES}[{_RATE}])",
+                            "provider",
+                        ),
+                        "{{provider}}",
+                    ),
+                ),
+                unit="percentunit",
+                description=(
+                    "Failed and not-found reads over all reads. One board failing shows here "
+                    "first; DiscoveryBoardFailing fires once it has failed for a day."
+                ),
+            ),
+            Panel(
+                "Postings found per crawl by provider",
+                (
+                    Target(
+                        f'sum by (provider) (increase({POSTINGS}{{change=~"new|updated"}}[{_RATE}]))'
+                        f' / sum by (provider) (increase({FETCHES}{{outcome=~"ok|not_modified"}}'
+                        f"[{_RATE}]))",
+                        "{{provider}}",
+                    ),
+                ),
+                description=(
+                    "New and changed postings stored per successful read. Near 0 is normal for "
+                    "a board that did not change; a board that lists nothing at all is "
+                    "DiscoveryBoardEmptied."
+                ),
+            ),
+            Panel(
+                "Postings stored per second by change",
+                (
+                    Target(
+                        f"sum by (provider, change) (rate({POSTINGS}[{_RATE}]))",
+                        "{{provider}} {{change}}",
+                    ),
+                ),
+                unit="ops",
+            ),
+            Panel(
+                "Crawl lag",
+                (Target("max(personalos_discovery_board_lag_seconds)", "lag"),),
+                unit="s",
+                description=(
+                    "How long the most overdue board has been due. Sampled by the API, so it "
+                    "rises while the workers are down. DiscoveryCrawlLagging fires past 1 hour."
+                ),
+            ),
+            Panel(
+                "Failing and emptied boards by provider",
+                (
+                    Target(
+                        "max by (provider) (personalos_discovery_boards_failing)",
+                        "failing {{provider}}",
+                    ),
+                    Target(
+                        "max by (provider) (personalos_discovery_boards_emptied)",
+                        "emptied {{provider}}",
+                    ),
+                ),
+                description=(
+                    "Boards down for DISCOVERY_BOARD_FAILING_SECONDS, and boards that suddenly "
+                    "listed nothing. Which boards: GET /v1/failures/integrations."
+                ),
+            ),
+            Panel(
+                "Matches stored per second by recommendation",
+                (
+                    Target(
+                        "sum by (recommendation) "
+                        f"(rate(personalos_discovery_matches_total[{_RATE}]))",
+                        "{{recommendation}}",
+                    ),
+                ),
+                unit="ops",
                 width=24,
             ),
         ),

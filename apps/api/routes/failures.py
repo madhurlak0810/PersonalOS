@@ -50,7 +50,10 @@ retrying an event that was in fact applied applies nothing twice.
 lists every integration that is `degraded` or `down`, with the reason, the
 last error (redacted), when it last worked, and its `action`: `reconnect`
 when only a fresh consent fixes it (nothing retries it meanwhile), `retry`
-when the worker's next health check will try again by itself.
+when the worker's next health check will try again by itself. Under `boards`,
+every enabled job board that is degraded or down -- failing, gone from its
+provider, or suddenly empty (`personalos.domain.board_health`) -- with the
+action `remove_or_revalidate`.
 """
 
 import logging
@@ -66,6 +69,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from apps.api.auth import current_access, current_actor, current_principal
 from apps.api.limits import MAX_PAGE_SIZE, ApiLimits, LimitName, get_api_limits, rate_limited_deps
 from personalos.bootstrap import (
+    build_discovery_health,
     build_event_failure_store,
     build_integration_health_store,
     build_workflow_command_queue,
@@ -73,6 +77,7 @@ from personalos.bootstrap import (
     build_workflow_thread_registry,
 )
 from personalos.domain.auth import Principal, Scope
+from personalos.domain.board_health import BoardHealth, DiscoveryHealth
 from personalos.domain.errors import Conflict, NotFound
 from personalos.domain.failures import (
     EventFailure,
@@ -110,6 +115,8 @@ class FailureServices:
     commands: WorkflowCommandQueue
     events: EventFailureStore
     integrations: IntegrationHealthStore
+    #: Reads job board health now (`personalos.domain.board_health`).
+    boards: Callable[[], DiscoveryHealth]
 
 
 def build_failure_services(session_factory: Callable[[], Any]) -> FailureServices:
@@ -120,7 +127,12 @@ def build_failure_services(session_factory: Callable[[], Any]) -> FailureService
         commands=build_workflow_command_queue(session_factory),
         events=build_event_failure_store(session_factory),
         integrations=build_integration_health_store(session_factory),
+        boards=_now(build_discovery_health(session_factory)),
     )
+
+
+def _now(read: Callable[[datetime], DiscoveryHealth]) -> Callable[[], DiscoveryHealth]:
+    return lambda: read(datetime.utcnow())
 
 
 def get_failure_services() -> FailureServices:
@@ -276,12 +288,16 @@ class IntegrationFailuresResponse(BaseModel):
     """Every integration that is degraded or down."""
 
     integrations: list[IntegrationHealth] = Field(default_factory=list)
+    #: Every enabled job board that is degraded or down, worst first.
+    boards: list[BoardHealth] = Field(default_factory=list)
 
 
 @router.get("/failures/integrations", response_model=IntegrationFailuresResponse)
 async def list_integration_failures(services: FailureServices = Depends(get_failure_services)):
-    """Every degraded or down integration, with its reason and what fixes it."""
-    return IntegrationFailuresResponse(integrations=services.integrations.unhealthy())
+    """Every degraded or down integration and job board, with its reason and what fixes it."""
+    return IntegrationFailuresResponse(
+        integrations=services.integrations.unhealthy(), boards=services.boards().unhealthy()
+    )
 
 
 class LimitHitView(BaseModel):

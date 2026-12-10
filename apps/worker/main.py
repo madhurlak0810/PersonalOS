@@ -54,7 +54,12 @@ from uuid import UUID
 from langgraph.config import get_config
 
 from apps.worker.checkpoint_monitor import CheckpointConditionEvaluator, PendingCheckpointMonitor
-from apps.worker.discovery import CrawlLoop, Discovery, build_discovery
+from apps.worker.discovery import (
+    CrawlLoop,
+    Discovery,
+    build_discovery,
+    prime_discovery_metrics,
+)
 from apps.worker.event_relay import OutboxRelay, build_event_relay
 from apps.worker.health_monitor import GatedSweep, HealthGate, IntegrationHealthMonitor
 from apps.worker.heartbeat import Heartbeat
@@ -68,6 +73,7 @@ from personalos.bootstrap import (
     build_application_lifecycle_store,
     build_approval_queue,
     build_backup_service,
+    build_board_lister,
     build_calendar_subgraph_runner,
     build_checkpoint_condition_evaluator,
     build_communications_subgraph_runner,
@@ -77,6 +83,7 @@ from personalos.bootstrap import (
     build_job_search_subgraph_runner,
     build_match_tracker,
     build_pending_checkpoint_store,
+    build_policy_engine,
     build_posting_match_store,
     build_retention_sweeper,
     build_worker_command_queue,
@@ -134,6 +141,9 @@ class WorkerGraphs:
     unbound_ports: tuple[str, ...] = ()
     health_checks: tuple[HealthCheck, ...] = ()
     model_integrations: tuple[str, ...] = ()
+    #: Replaces the adapters the background crawl reads boards with (still
+    #: through the tool gateway); the quick start's fixture boards.
+    board_lister: Any = None
 
     @property
     def follow_ups(self) -> DurableWorkflowRunner | None:
@@ -714,7 +724,19 @@ def build_worker(
     graphs = graphs or WorkerGraphs()
     gate = build_health_gate(session_factory, graphs)
     discovery = (
-        build_discovery(session_factory, clock=clock) if settings.discovery_enabled else None
+        build_discovery(
+            session_factory,
+            clock=clock,
+            lister=(
+                build_board_lister(
+                    policy=build_policy_engine(session_factory), lister=graphs.board_lister
+                )
+                if graphs.board_lister is not None
+                else None
+            ),
+        )
+        if settings.discovery_enabled
+        else None
     )
     return Worker(
         commands=build_worker_command_queue(session_factory, lease_ttl_seconds=lease_ttl_seconds),
@@ -788,6 +810,8 @@ def prime_worker_metrics(graphs: WorkerGraphs) -> None:
         Metric.OUTBOX_DELIVERIES,
         ({"event_type": "any", "outcome": outcome} for outcome in (*FailureOutcome, "acked")),
     )
+    if settings.discovery_enabled:
+        prime_discovery_metrics()
 
 
 def main(graph_factory: str | None = None) -> None:
