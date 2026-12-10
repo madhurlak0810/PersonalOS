@@ -9,7 +9,11 @@ What docs/METRICS.md and docs/ALERTS.md promise, checked against a real stack:
    monitoring up -d`, with a short stall threshold and fast sampling for the
    test (a temporary override file), and wait for every service to be healthy;
 2. run the quick start's workflow through approval (`smoke_compose.run_workflow`)
-   and refuse one oversized request, so an API limit hit is recorded;
+   and refuse one oversized request, so an API limit hit is recorded; and
+   **a fixture crawl**: import two fixture boards (`boards seed`), which the
+   quick start's worker crawls through `FixtureBoardLister` -- one lists the
+   sample postings, one fails -- so the Discovery dashboard has fetches,
+   errors, postings, lag and board gauges to show;
 3. query every dashboard panel through Grafana until each has data
    (`check_dashboards.empty_panels`);
 4. **stall a workflow**: stop the worker, start a workflow, and wait for
@@ -44,6 +48,9 @@ from smoke_quickstart import SmokeFailure  # noqa: E402
 API_PORT = int(os.environ.get("PERSONALOS_API_PORT", "8000"))
 GRAFANA_PORT = int(os.environ.get("PERSONALOS_GRAFANA_PORT", "3000"))
 
+#: The fixture boards the worker crawls (`personalos.providers.fake.FixtureBoardLister`).
+FIXTURE_BOARDS = json.dumps({"fixture-robotics": "Example Robotics", "broken-fixture": "Broken Co"})
+
 #: The stall threshold the test runs with, instead of 15 minutes.
 STALL_SECONDS = 20
 #: The test's override: a short stall threshold and fast sampling and export.
@@ -57,6 +64,12 @@ services:
   worker:
     environment:
       METRICS_EXPORT_INTERVAL_SECONDS: "5"
+      # The fixture crawl: two boards the quick start's FixtureBoardLister
+      # answers for (one lists postings, `broken-*` fails), due at once and
+      # swept every few seconds.
+      GREENHOUSE_BOARDS: '{FIXTURE_BOARDS}'
+      DISCOVERY_INITIAL_SPREAD_SECONDS: "0"
+      DISCOVERY_SWEEP_SECONDS: "5"
 """
 
 HEALTHY = ("postgres", "api", "worker", "prometheus", "alertmanager", "alert-receiver", "grafana")
@@ -105,6 +118,12 @@ def _receiver_logged(event: str, workflow_id: str) -> bool:
         if record.get("event") == event and record.get("workflow_id") == workflow_id:
             return True
     return False
+
+
+def fixture_crawl() -> None:
+    """Step 2: import the fixture boards; the worker's next sweep crawls them."""
+    out = smoke_compose._cli("worker", "boards", "seed")
+    print(f"    {out.strip().splitlines()[-1]}", flush=True)
 
 
 def check_panels(grafana: httpx.Client) -> None:
@@ -191,6 +210,7 @@ def main() -> int:
         smoke_compose.compose("up", "-d", *([] if args.no_build else ["--build"]), capture=False)
         smoke_compose.wait_until_healthy()
         smoke_compose.run_workflow()
+        fixture_crawl()
         with (
             httpx.Client(base_url=f"http://127.0.0.1:{API_PORT}", timeout=10) as api,
             httpx.Client(base_url=f"http://127.0.0.1:{GRAFANA_PORT}", timeout=10) as grafana,

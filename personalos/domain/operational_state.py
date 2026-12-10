@@ -19,6 +19,8 @@ from enum import Enum
 from types import MappingProxyType
 from uuid import UUID
 
+from personalos.domain.board_health import DiscoveryHealth
+
 _EMPTY: Mapping[str, int] = MappingProxyType({})
 
 
@@ -47,7 +49,7 @@ class StalledWorkflow:
 
 @dataclass(frozen=True)
 class OperationalSnapshot:
-    """Queue depth, backlog, parked events, stalled workflows and integration health."""
+    """Queue depth, backlog, parked events, stalled workflows, integration and board health."""
 
     taken_at: datetime
     #: Workflow commands not yet settled, by outbox status (`pending`, `in_progress`).
@@ -63,6 +65,8 @@ class OperationalSnapshot:
     stalled: tuple[StalledWorkflow, ...] = ()
     #: Stored health status of each integration (`healthy`, `degraded`, `down`).
     integrations: Mapping[str, str] = field(default_factory=dict)
+    #: Job board health and crawl lag; `None` when discovery is off.
+    discovery: DiscoveryHealth | None = None
 
     def stalled_count(self, reason: StallReason) -> int:
         """How many stalled workflows have `reason`."""

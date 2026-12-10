@@ -1,9 +1,12 @@
-"""An in-memory `JobProvider`, for tests and for running without a network."""
+"""In-memory job providers and board listers, for tests and for running without a network."""
 
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from personalos.domain.discovery import BoardListing, KnownPostings
+from personalos.domain.job_boards import CrawlStatus, JobBoard
 from personalos.domain.job_search import RawPosting, SearchProfile
+from personalos.providers.base import ProviderUnavailable
 
 
 class FakeJobProvider:
@@ -39,4 +42,47 @@ class FakeJobProvider:
         return None
 
 
-__all__ = ["FakeJobProvider"]
+class FixtureBoardLister:
+    """A `BoardLister` serving fixed postings for any registered board, with no network.
+
+    The quick start's worker crawls with it (`apps.worker.fake_providers`), so
+    the background crawl, its metrics and the Discovery dashboard work on the
+    compose stack. A board whose token starts with `broken` fails as an
+    unreachable provider would; one starting with `gone` is not found. Every
+    other board lists `postings` copies of `template`, ids scoped to the board.
+    """
+
+    def __init__(self, template: Iterable[dict[str, Any]], *, postings: int = 3):
+        """Take posting-shaped payloads to serve, `postings` per board."""
+        self.template = [dict(payload) for payload in template]
+        self.postings = postings
+        self.calls: list[str] = []
+
+    async def list_board(
+        self,
+        board: JobBoard,
+        *,
+        queries: Sequence[str] = (),
+        known: KnownPostings | None = None,
+    ) -> BoardListing:
+        """The board's fixed postings, or the failure its token asks for."""
+        self.calls.append(board.token)
+        if board.token.startswith("broken"):
+            raise ProviderUnavailable(
+                f"{board.provider.value} board {board.token} answered HTTP 503"
+            )
+        if board.token.startswith("gone"):
+            return BoardListing(CrawlStatus.NOT_FOUND)
+        postings = []
+        for k in range(self.postings):
+            payload = dict(self.template[k % len(self.template)]) if self.template else {}
+            payload.update(
+                id=f"{board.token}-{k}",
+                company=board.company,
+                board_token=board.token,
+            )
+            postings.append(RawPosting(provider=board.provider.value, payload=payload))
+        return BoardListing(CrawlStatus.OK, postings=tuple(postings), posting_count=len(postings))
+
+
+__all__ = ["FakeJobProvider", "FixtureBoardLister"]

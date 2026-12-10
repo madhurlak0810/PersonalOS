@@ -18,13 +18,14 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from personalos.config import settings
 from personalos.domain.backups import BackupKeyMissing
+from personalos.domain.board_health import DiscoveryHealth
 from personalos.domain.credentials import (
     CredentialExchangeFailed,
     CredentialReconnectRequired,
     CredentialRef,
     SecretValue,
 )
-from personalos.domain.discovery import BoardLister, HostPacer
+from personalos.domain.discovery import BoardLister, CrawlSchedule, HostPacer
 from personalos.domain.errors import PortNotConfigured
 from personalos.domain.event_transport import BacklogSource, EventConsumer, TransportBacklog
 from personalos.domain.events import EventEnvelope
@@ -1764,7 +1765,35 @@ def build_operational_state_reader(
         commands=build_workflow_command_queue(session_factory),
         stall_after=timedelta(seconds=settings.workflow_stall_seconds),
         approval_grace=timedelta(seconds=settings.approval_overdue_grace_seconds),
+        discovery=build_discovery_health(session_factory) if settings.discovery_enabled else None,
     )
+
+
+def build_discovery_health(
+    session_factory: Callable[[], object] = SessionLocal,
+) -> Callable[[datetime], DiscoveryHealth]:
+    """Reads every enabled board's health and the crawl lag, as of a moment.
+
+    With the crawl's own schedule and `DISCOVERY_BOARD_FAILING_SECONDS` /
+    `DISCOVERY_EMPTY_BOARD_MIN_POSTINGS`. What the board gauges, the
+    integrations view and the failures view all read, so they agree.
+    """
+    store = build_job_board_store(session_factory)
+    schedule = CrawlSchedule(
+        jitter_fraction=settings.discovery_jitter_fraction,
+        initial_spread_seconds=settings.discovery_initial_spread_seconds,
+        max_backoff_seconds=settings.discovery_max_backoff_seconds,
+    )
+
+    def read(now: datetime) -> DiscoveryHealth:
+        return store.health(
+            now=now,
+            schedule=schedule,
+            failing_after_seconds=settings.discovery_board_failing_seconds,
+            empty_min_postings=settings.discovery_empty_board_min_postings,
+        )
+
+    return read
 
 
 def build_workflow_failure_store(
@@ -2401,6 +2430,7 @@ __all__ = [
     "build_job_board_store",
     "build_job_board_registry",
     "seed_job_boards",
+    "build_discovery_health",
     "seed_board_names",
     "build_job_providers",
     "build_posting_catalog",

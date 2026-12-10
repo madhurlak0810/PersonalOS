@@ -14,6 +14,9 @@ Each alert below says what it means and the first thing to check. Each rule's
   [ApiErrorRateHigh](#apierrorratehigh) ·
   [ModelErrorRateHigh](#modelerrorratehigh) ·
   [IntegrationUnhealthy](#integrationunhealthy) ·
+  [DiscoveryBoardFailing](#discoveryboardfailing) ·
+  [DiscoveryCrawlLagging](#discoverycrawllagging) ·
+  [DiscoveryBoardEmptied](#discoveryboardemptied) ·
   [OperationalStateMissing](#operationalstatemissing)
 
 ## How alerts reach you
@@ -189,6 +192,57 @@ It gives the reason and what to do. `reconnect` means the credential was
 revoked or expired: reconnect the account (`personalos.cli auth google`).
 Anything else is the provider being unreachable. Check the network and the
 provider's status, and the next scheduled check will clear it.
+
+## DiscoveryBoardFailing
+
+**What it means.** One or more enabled job boards on the named provider have
+failed every crawl for `DISCOVERY_BOARD_FAILING_SECONDS` (24 hours by
+default). The crawl keeps retrying with a doubling backoff, but nothing new
+from those boards is reaching the catalog. The alert clears on the next
+successful crawl, or when the board is re-validated or removed.
+
+**First thing to check.**
+`curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/v1/failures/integrations | jq .boards`
+(or the Integrations page in the UI). It lists each board with its reason and
+the action `remove_or_revalidate`:
+
+- `not_found`: the provider no longer has the board. The employer moved
+  provider or renamed its token. Remove it (`DELETE /v1/boards/{id}`, or
+  `python -m personalos.cli boards remove <id>`) and add the new one, which
+  `boards resolve <company>` can find.
+- `failing`: the provider is not answering usably. Check `docker compose logs
+  worker | grep 'discovery:'` for the error, and the provider's status. When
+  the board answers again, `POST /v1/boards/{id}/validate` clears its failures
+  and it is crawled on its next turn.
+
+## DiscoveryCrawlLagging
+
+**What it means.** The most overdue enabled board has been due a crawl for
+more than an hour. A crawl takes seconds, so either the sweep is not queueing
+boards or no worker is draining the queue. The API samples this from
+`job_boards`, so it fires while every worker is down.
+
+**First thing to check.** `docker compose ps worker`, then
+`docker compose logs worker | grep -i discovery`. Check that
+`DISCOVERY_ENABLED=true` on the worker. When `DISCOVERY_STATE` is `redis`,
+check that the broker is up (`docker compose ps redis`): a crawl loop that
+cannot read its queue logs `the discovery queue could not be read`. The
+Discovery dashboard shows whether fetches stopped altogether or only slowed.
+
+## DiscoveryBoardEmptied
+
+**What it means.** A board's last crawl answered, but listed no postings,
+although it listed at least `DISCOVERY_EMPTY_BOARD_MIN_POSTINGS` (default 10)
+in the week before. Employers rarely close every role at once. More likely
+the provider changed its API, or the board was made private or its token
+revoked. If the next crawl lists nothing too, its open postings are closed.
+
+**First thing to check.** Open the board's public URL (the `url` field of
+`GET /v1/boards`). If it still lists jobs, the adapter no longer reads the
+provider's answer: check `docker compose logs worker` and the provider's API
+changelog. If the page is gone or empty, re-validate (`POST
+/v1/boards/{id}/validate`) or remove the board. The alert clears once the
+board lists postings again, or after a week.
 
 ## OperationalStateMissing
 

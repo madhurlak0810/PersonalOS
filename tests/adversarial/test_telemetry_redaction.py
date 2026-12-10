@@ -223,3 +223,106 @@ def test_unsafe_label_values_are_replaced_not_recorded():
     }
     # Undeclared keys are dropped, whatever they hold.
     assert metrics.clean_labels(Metric.WORKFLOWS_ACTIVE, {"body": EMAIL_BODY}) == {}
+
+
+#: A posting's text, as a board would serve it: company, title and body.
+POSTING_TEXT = (
+    "Staff Platform Engineer at Quillfeather Analytics. "
+    "You will own the Kestrel ingestion pipeline; contact hiring@quillfeather.example."
+)
+POSTING_FRAGMENTS = (
+    "Quillfeather",
+    "quillfeather",
+    "Kestrel ingestion",
+    "Staff Platform Engineer",
+    "hiring@quillfeather.example",
+)
+
+
+class _BoardsServingPostingText:
+    """A Greenhouse board whose postings carry `POSTING_TEXT`."""
+
+    async def __call__(self, request):
+        import httpx
+
+        return httpx.Response(
+            200,
+            json={
+                "jobs": [
+                    {
+                        "id": 4200 + k,
+                        "title": f"Staff Platform Engineer {k}",
+                        "absolute_url": f"https://boards.greenhouse.io/qf/jobs/{4200 + k}",
+                        "content": f"<p>{POSTING_TEXT}</p>",
+                        "location": {"name": "Remote"},
+                    }
+                    for k in range(3)
+                ]
+            },
+        )
+
+
+async def test_no_secret_or_posting_text_reaches_telemetry_from_discovery(tmp_path, captured):
+    """A crawl of a board serving posting text, a board failing with a token in its error,
+    a stored match, and a sample of the board gauges: none of it leaks either."""
+    from types import SimpleNamespace
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from apps.worker.discovery import prime_discovery_metrics
+    from apps.worker.discovery_state import local_discovery_state
+    from personalos.domain.job_search import Recommendation
+    from personalos.domain.operational_state import OperationalSnapshot
+    from personalos.persistence.job_boards import SqlJobBoardStore
+    from personalos.persistence.models import Base
+    from personalos.persistence.posting_matches import record_matches
+    from personalos.providers.base import ProviderUnavailable
+    from tests.unit.test_discovery import SCHEDULE, Clock, Worker, add_boards
+
+    spans, reader, stream = captured
+    engine = create_engine(f"sqlite:///{tmp_path / 'discovery.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    clock = Clock()
+    serving, failing = add_boards(SqlJobBoardStore(factory, clock=clock), 2)
+
+    class _Lister:
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def list_board(self, board, *, queries=(), known=None):
+            if board.id == failing.id:
+                raise ProviderUnavailable(
+                    f"{board.token} answered HTTP 401 for ?access_token={SECRET}"
+                )
+            return await self.inner.list_board(board, queries=queries, known=known)
+
+    worker = Worker(
+        factory, local_discovery_state(), _BoardsServingPostingText(), clock, lister=_Lister
+    )
+    prime_discovery_metrics()
+    await worker.sweep.sweep()
+    outcomes = await worker.loop.run_until_idle()
+    record_matches([SimpleNamespace(match=SimpleNamespace(recommendation=Recommendation.APPLY))])
+    sampler = StateMetricsSampler(
+        lambda: OperationalSnapshot(
+            taken_at=clock(), discovery=worker.store.health(now=clock(), schedule=SCHEDULE)
+        )
+    ).install()
+    try:
+        sampler.sample()
+        labels = _label_values(reader)
+    finally:
+        sampler.uninstall()
+
+    # The crawl did run: postings stored from one board, the other failed.
+    assert sorted(outcome.outcome for outcome in outcomes) == ["crawled", "failed"]
+    assert any("personalos.discovery.postings" in label for label in labels)
+    logs = stream.getvalue().splitlines()
+    assert any("could not be read" in line for line in logs)
+
+    needles = (SECRET, *POSTING_FRAGMENTS)
+    for where, texts in (("labels", labels), ("logs", logs), ("spans", _span_text(spans))):
+        leaks = [t[:200] for t in texts if any(needle in str(t) for needle in needles)]
+        assert leaks == [], where

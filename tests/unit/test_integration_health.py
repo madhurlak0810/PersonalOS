@@ -20,7 +20,7 @@ The acceptance criteria this file exists for:
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -30,11 +30,13 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from apps.api.main import create_app
+from apps.api.routes.boards import get_board_health
 from apps.api.routes.failures import build_failure_services, get_failure_services
 from apps.api.routes.integrations import get_google_connection_reader
 from apps.worker.health_monitor import GatedSweep, HealthGate, IntegrationHealthMonitor
 from apps.worker.workflow_commands import process_next
 from mcp_servers.google.api import raise_for_status
+from personalos.bootstrap import build_discovery_health
 from personalos.domain.checkpoints import PendingCheckpointStatus
 from personalos.domain.errors import ProviderPermanentFailure, RetryableFailure
 from personalos.domain.health import (
@@ -118,6 +120,9 @@ def api(factory) -> TestClient:
     app.dependency_overrides[get_failure_services] = lambda: build_failure_services(factory)
     app.dependency_overrides[get_google_connection_reader] = lambda: GoogleConnectionReader(
         factory, IntegrationHealthStore(factory)
+    )
+    app.dependency_overrides[get_board_health] = lambda: (
+        lambda: build_discovery_health(factory)(datetime.utcnow())
     )
     return TestClient(install_test_auth(app), headers=bearer())
 

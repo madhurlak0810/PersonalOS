@@ -165,6 +165,30 @@ class RetrySource(str, Enum):
     TOOL_DISPATCH = "tool_dispatch"
 
 
+class FetchOutcome(str, Enum):
+    """How one crawl's read of a job board went (`personalos.discovery.fetches`)."""
+
+    #: It answered with its postings.
+    OK = "ok"
+    #: It answered `304`: nothing changed since the last crawl.
+    NOT_MODIFIED = "not_modified"
+    #: It did not answer usably (timeout, 5xx, a body that did not parse).
+    FAILED = "failed"
+    #: The provider says there is no such board.
+    NOT_FOUND = "not_found"
+
+
+class PostingChange(str, Enum):
+    """What a crawl did to a stored posting (`personalos.discovery.postings`)."""
+
+    #: A posting the catalog had never stored.
+    NEW = "new"
+    #: A stored posting whose content changed, or a closed one listed again.
+    UPDATED = "updated"
+    #: Missing from enough successful crawls in a row to be closed.
+    CLOSED = "closed"
+
+
 class ModelOutcome(str, Enum):
     """How one model call attempt ended."""
 
@@ -345,6 +369,30 @@ class Metric:
         source=Source.ANY,
     )
 
+    # Discovery (Phase O) --------------------------------------------------------
+    DISCOVERY_FETCHES = MetricSpec(
+        "personalos.discovery.fetches",
+        MetricKind.COUNTER,
+        "Job board reads by the background crawl, by provider and outcome "
+        "(ok, not_modified, failed, not_found)",
+        labels=("provider", "outcome"),
+        source=Source.WORKER,
+    )
+    DISCOVERY_POSTINGS = MetricSpec(
+        "personalos.discovery.postings",
+        MetricKind.COUNTER,
+        "Postings the crawl stored or closed, by provider and change (new, updated, closed)",
+        labels=("provider", "change"),
+        source=Source.WORKER,
+    )
+    DISCOVERY_MATCHES = MetricSpec(
+        "personalos.discovery.matches",
+        MetricKind.COUNTER,
+        "Tracked posting matches scored and stored, by recommendation (APPLY, MAYBE, SKIP)",
+        labels=("recommendation",),
+        source=Source.WORKER,
+    )
+
     # Operational state, sampled from the database ------------------------------
     WORKER_QUEUE_DEPTH = MetricSpec(
         "personalos.worker.queue.depth",
@@ -385,6 +433,29 @@ class Metric:
         MetricKind.GAUGE,
         "Stalled workflows, by reason (no_progress, approval_overdue); 0 when none",
         labels=("reason",),
+        source=Source.STATE,
+    )
+    DISCOVERY_BOARD_LAG = MetricSpec(
+        "personalos.discovery.board.lag",
+        MetricKind.GAUGE,
+        "How long the most overdue enabled job board has been due a crawl; 0 when none is",
+        unit="s",
+        source=Source.STATE,
+    )
+    DISCOVERY_BOARDS_FAILING = MetricSpec(
+        "personalos.discovery.boards.failing",
+        MetricKind.GAUGE,
+        "Enabled job boards whose every crawl has failed for DISCOVERY_BOARD_FAILING_SECONDS, "
+        "by provider",
+        labels=("provider",),
+        source=Source.STATE,
+    )
+    DISCOVERY_BOARDS_EMPTIED = MetricSpec(
+        "personalos.discovery.boards.emptied",
+        MetricKind.GAUGE,
+        "Enabled job boards whose last crawl listed no postings after listing many that week, "
+        "by provider",
+        labels=("provider",),
         source=Source.STATE,
     )
     WORKFLOW_STALLED_FOR = MetricSpec(
@@ -596,6 +667,8 @@ def start_timer() -> _Timer:
 
 __all__ = [
     "CATALOG",
+    "FetchOutcome",
+    "PostingChange",
     "INVALID",
     "LONG_RUNNING_STEPS",
     "METER_NAME",

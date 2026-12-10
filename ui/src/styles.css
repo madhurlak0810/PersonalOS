@@ -62,6 +62,7 @@ button {
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 button.approve { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.link { border: none; background: none; color: var(--accent); padding: 0 0.25rem; }
+button.danger { background: var(--error-bg); border-color: var(--error-border); }
 
 .app { max-width: 1280px; margin: 0 auto; padding: 1rem; }
 .app-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }

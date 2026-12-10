@@ -3,8 +3,9 @@
 `OperationalStateReader.snapshot` answers, as of one instant: how many workflow
 commands are queued or running, how much of the outbox is undelivered and how
 old its oldest event is, how many events are parked as dead letters or
-quarantined, how many workflows are active, which of them have **stalled**, and
-the stored health of each integration.
+quarantined, how many workflows are active, which of them have **stalled**,
+the stored health of each integration, and (with discovery on) each job
+board's health and how far behind the crawl is.
 
 It reads rows only, so any process with the database can take a snapshot. The
 outbox is read through the modules that own it -- `EventOutbox.backlog` and
@@ -45,6 +46,7 @@ from uuid import UUID
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from personalos.domain.board_health import DiscoveryHealth
 from personalos.domain.event_transport import BacklogSource
 from personalos.domain.operational_state import (
     OperationalSnapshot,
@@ -135,13 +137,16 @@ class OperationalStateReader:
         approval_grace: timedelta,
         clock: Callable[[], datetime] = datetime.utcnow,
         max_workflows: int = DEFAULT_MAX_WORKFLOWS,
+        discovery: Callable[[datetime], DiscoveryHealth] | None = None,
     ):
         """Wire the database, the outbox and command queue over it, and the stall thresholds.
 
         `outbox` is what the event backlog is read from: the outbox, or the
         outbox and the broker together (`build_event_backlog`). It should
         exclude workflow commands (`build_event_outbox` does), so its backlog
-        is events only; `commands` counts those.
+        is events only; `commands` counts those. `discovery`, when given,
+        reads job board health and crawl lag as of a moment
+        (`SqlJobBoardStore.health`); leave it out while discovery is off.
         """
         if stall_after <= timedelta(0):
             raise ValueError("stall_after must be positive")
@@ -154,6 +159,7 @@ class OperationalStateReader:
         self.approval_grace = approval_grace
         self.clock = clock
         self.max_workflows = max_workflows
+        self.discovery = discovery
 
     def snapshot(self, *, now: datetime | None = None) -> OperationalSnapshot:
         """The state of the database as of `now`."""
@@ -171,6 +177,7 @@ class OperationalStateReader:
             )
         finally:
             session.close()
+        discovery = self.discovery(now) if self.discovery is not None else None
         return OperationalSnapshot(
             taken_at=now,
             queue_depth=queue_depth,
@@ -180,6 +187,7 @@ class OperationalStateReader:
             active_workflows=len(active),
             stalled=tuple(stalled),
             integrations=integrations,
+            discovery=discovery,
         )
 
     # ------------------------------------------------------------------

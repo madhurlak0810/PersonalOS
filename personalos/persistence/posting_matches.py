@@ -48,6 +48,8 @@ from personalos.domain.posting_matches import (
     PostingMatchQuery,
     evidence_version,
 )
+from personalos.observability import metrics
+from personalos.observability.metrics import Metric
 from personalos.persistence.event_outbox import stage_event
 from personalos.persistence.models import (
     CandidateProfileModel,
@@ -353,6 +355,7 @@ class SqlPostingMatchStore:
                 self.stage(session, outcome)
                 session.commit()
                 written += 1
+                record_matches([outcome])
             except Exception:
                 session.rollback()
                 logger.warning(
@@ -817,6 +820,18 @@ def _view(
     )
 
 
+def record_matches(outcomes: Iterable[MatchOutcome]) -> None:
+    """Count stored matches by recommendation. Call once they are committed.
+
+    A retirement (`match is None`) is not a match and is not counted. The
+    recommendation is the only label: never the posting, the candidate or
+    anything either says.
+    """
+    for outcome in outcomes:
+        if outcome.match is not None:
+            metrics.add(Metric.DISCOVERY_MATCHES, recommendation=outcome.match.recommendation)
+
+
 __all__ = [
     "CurrentMatch",
     "MatchDigest",
@@ -824,4 +839,5 @@ __all__ = [
     "SqlPostingMatchStore",
     "SqlPostingVectors",
     "StoredPosting",
+    "record_matches",
 ]

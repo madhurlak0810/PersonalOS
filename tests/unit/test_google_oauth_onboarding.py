@@ -36,7 +36,9 @@ from click.testing import CliRunner
 from fastapi.testclient import TestClient
 
 from apps.api.main import create_app
+from apps.api.routes.boards import get_board_health
 from apps.api.routes.integrations import get_google_connection_reader, get_google_connector
+from personalos.bootstrap import build_discovery_health
 from personalos.domain.credentials import (
     CredentialNotFound,
     CredentialReconnectRequired,
@@ -524,6 +526,9 @@ def _api(install: Onboarding) -> TestClient:
     app.dependency_overrides[get_google_connector] = lambda: install.connector
     app.dependency_overrides[get_google_connection_reader] = lambda: GoogleConnectionReader(
         install.factory, install.health
+    )
+    app.dependency_overrides[get_board_health] = lambda: (
+        lambda: build_discovery_health(install.factory)(datetime.utcnow())
     )
     return TestClient(install_test_auth(app), headers=bearer())
 

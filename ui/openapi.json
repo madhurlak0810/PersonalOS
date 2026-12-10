@@ -943,6 +943,166 @@
         "title": "BoardColumnView",
         "type": "object"
       },
+      "BoardHealth": {
+        "description": "One enabled board's health, as the integrations and failures views show it.",
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "board_id": {
+            "title": "Board Id",
+            "type": "integer"
+          },
+          "company": {
+            "title": "Company",
+            "type": "string"
+          },
+          "consecutive_failures": {
+            "default": 0,
+            "title": "Consecutive Failures",
+            "type": "integer"
+          },
+          "failing_for_seconds": {
+            "default": 0.0,
+            "title": "Failing For Seconds",
+            "type": "number"
+          },
+          "last_crawled_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Crawled At"
+          },
+          "last_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CrawlStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "posting_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Posting Count"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoardProblem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider": {
+            "$ref": "#/components/schemas/BoardProvider"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "recent_postings": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recent Postings"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BoardHealthStatus"
+          }
+        },
+        "required": [
+          "board_id",
+          "provider",
+          "board",
+          "company",
+          "status"
+        ],
+        "title": "BoardHealth",
+        "type": "object"
+      },
+      "BoardHealthResponse": {
+        "description": "Every enabled board's health, worst first, and how far behind the crawl is.",
+        "properties": {
+          "boards": {
+            "items": {
+              "$ref": "#/components/schemas/BoardHealth"
+            },
+            "title": "Boards",
+            "type": "array"
+          },
+          "lag_seconds": {
+            "title": "Lag Seconds",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lag_seconds",
+          "boards"
+        ],
+        "title": "BoardHealthResponse",
+        "type": "object"
+      },
+      "BoardHealthStatus": {
+        "description": "How a board is doing, in the integration health vocabulary.",
+        "enum": [
+          "healthy",
+          "degraded",
+          "down"
+        ],
+        "title": "BoardHealthStatus",
+        "type": "string"
+      },
+      "BoardProblem": {
+        "description": "Why a board is not healthy.",
+        "enum": [
+          "failing",
+          "not_found",
+          "emptied"
+        ],
+        "title": "BoardProblem",
+        "type": "string"
+      },
       "BoardProvider": {
         "description": "The job board providers a board can be registered on.",
         "enum": [
@@ -2377,6 +2537,13 @@
       "IntegrationFailuresResponse": {
         "description": "Every integration that is degraded or down.",
         "properties": {
+          "boards": {
+            "items": {
+              "$ref": "#/components/schemas/BoardHealth"
+            },
+            "title": "Boards",
+            "type": "array"
+          },
           "integrations": {
             "items": {
               "$ref": "#/components/schemas/IntegrationHealth"
@@ -2614,6 +2781,13 @@
       "IntegrationsResponse": {
         "description": "Every integration's connection state.",
         "properties": {
+          "boards": {
+            "items": {
+              "$ref": "#/components/schemas/BoardHealth"
+            },
+            "title": "Boards",
+            "type": "array"
+          },
           "integrations": {
             "items": {
               "$ref": "#/components/schemas/IntegrationStatus"
@@ -6192,6 +6366,33 @@
         ]
       }
     },
+    "/v1/boards/health": {
+      "get": {
+        "description": "Each enabled board's health, unhealthy ones first, and the crawl lag.",
+        "operationId": "board_health_v1_boards_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardHealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Board Health",
+        "tags": [
+          "boards"
+        ]
+      }
+    },
     "/v1/boards/resolve": {
       "get": {
         "description": "Candidate boards for a company, from the four public APIs. Adds nothing.",
@@ -6401,6 +6602,55 @@
           }
         ],
         "summary": "Enable Board",
+        "tags": [
+          "boards"
+        ]
+      }
+    },
+    "/v1/boards/{board_id}/validate": {
+      "post": {
+        "description": "Ask the provider about a board again, and record what it said.",
+        "operationId": "validate_board_v1_boards__board_id__validate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "board_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Board Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobBoard"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Validate Board",
         "tags": [
           "boards"
         ]
@@ -6669,7 +6919,7 @@
     },
     "/v1/failures/integrations": {
       "get": {
-        "description": "Every degraded or down integration, with its reason and what fixes it.",
+        "description": "Every degraded or down integration and job board, with its reason and what fixes it.",
         "operationId": "list_integration_failures_v1_failures_integrations_get",
         "responses": {
           "200": {
