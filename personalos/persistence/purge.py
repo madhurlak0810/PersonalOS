@@ -9,7 +9,9 @@ not a subject line.
 - **application**: the application row and everything derived from it -- its
   artifact versions, recruiter messages with their commitments and embeddings,
   status projection, lifecycle events, follow-up checkpoints and the outbox
-  events about it. The posting stays (it is public and may back another
+  events about it, and the ledger's record of it: the outcomes taken from
+  it and the follow-up, reply and prep recommendations made for it (the
+  posting's verdict stays, without them). The posting stays (it is public and may back another
   application), and so does the audit trail: an approved send is still
   recorded as having happened.
 - **email**: every recruiter message stored for the actor's applications, with
@@ -17,6 +19,9 @@ not a subject line.
   `email.*` events. Applications stay, in whatever status mail moved them to.
   The mailbox cursor stays too, so the next poll does not import the same
   mail again; disconnect Google (`auth google --revoke`) to stop polling.
+- **outcomes**: the actor's recommendation ledger -- every recommendation,
+  correction, decision and outcome. Applications and postings stay; the
+  ledger starts again empty.
 - **all**: every row of every table, the audit trail included, except the
   connection references in `credentials` (references only; `auth google
   --revoke` removes them and their keychain entries) and the users they
@@ -54,8 +59,12 @@ from personalos.persistence.models import (
     EventLogModel,
     MessageEmbeddingModel,
     PendingCheckpointModel,
+    RecommendationDecisionModel,
+    RecommendationModel,
+    RecommendationOutcomeModel,
     UserModel,
 )
+from personalos.persistence.recommendations import delete_recommendations
 from personalos.persistence.repositories import AuditEventRepository
 from personalos.persistence.retention import delete_ids
 
@@ -125,6 +134,8 @@ class DataPurger:
                 self._application(session, report, user_id, application_id)
             elif scope is PurgeScope.EMAIL:
                 self._email(session, report, user_id)
+            elif scope is PurgeScope.OUTCOMES:
+                self._outcomes(session, report, user_id)
             else:
                 self._everything(session, report)
             if dry_run:
@@ -189,10 +200,61 @@ class DataPurger:
             "outbox_events",
             remove_events_where(session, lambda _kind, payload: _mentions(payload, application_id)),
         )
+        self._ledger_of_application(session, report, user_id, application_id)
         session.flush()
         report.record(
             "applications",
             _delete_where(session, ApplicationModel, ApplicationModel.id == application_id),
+        )
+
+    def _ledger_of_application(
+        self, session: Session, report: PurgeReport, user_id: UUID, application_id: UUID
+    ) -> None:
+        """The ledger's record of one application: its outcomes, and the recommendations made for it."""
+        report.record(
+            "recommendation_outcomes",
+            _delete_where(
+                session,
+                RecommendationOutcomeModel,
+                (RecommendationOutcomeModel.application_id == application_id)
+                & (RecommendationOutcomeModel.user_id == user_id),
+            ),
+        )
+        made_for = [
+            row_id
+            for (row_id,) in session.query(RecommendationModel.id).filter(
+                RecommendationModel.application_id == application_id,
+                RecommendationModel.user_id == user_id,
+            )
+        ]
+        for table, count in delete_recommendations(session, made_for).items():
+            report.record(table, count)
+
+    def _outcomes(self, session: Session, report: PurgeReport, user_id: UUID) -> None:
+        """The actor's whole recommendation ledger."""
+        ids = [
+            row_id
+            for (row_id,) in session.query(RecommendationModel.id).filter(
+                RecommendationModel.user_id == user_id
+            )
+        ]
+        for table, count in delete_recommendations(session, ids).items():
+            report.record(table, count)
+        # Anything recorded against another's recommendation is not theirs to
+        # keep either (there should be none): outcomes and decisions by user.
+        report.record(
+            "recommendation_outcomes",
+            _delete_where(
+                session, RecommendationOutcomeModel, RecommendationOutcomeModel.user_id == user_id
+            ),
+        )
+        report.record(
+            "recommendation_decisions",
+            _delete_where(
+                session,
+                RecommendationDecisionModel,
+                RecommendationDecisionModel.user_id == user_id,
+            ),
         )
 
     def _email(self, session: Session, report: PurgeReport, user_id: UUID) -> None:

@@ -40,6 +40,7 @@ from personalos.persistence.models import (
     CommunicationEventModel,
     JobPostingModel,
 )
+from personalos.persistence.recommendations import stage_message_outcome
 from personalos.persistence.repositories import (
     ApplicationRepository,
     CommunicationEventRepository,
@@ -240,6 +241,19 @@ class SqlRecruiterEventStore:
                     source_message_id=commitment.source_message_id[:255],
                 )
             )
+
+        # What the message means for the recommendation that led here, before
+        # the transition it causes: one interview invite is one interview.
+        # Only the classification and ids are read, never the message.
+        stage_message_outcome(
+            session,
+            application_id=application_id,
+            user_id=application.user_id,
+            job_posting_id=application.job_posting_id,
+            classification=event.classification,
+            source_ref=f"communication_events:{row.id}",
+            occurred_at=message.received_at,
+        )
 
         current = ApplicationStatus(application.status)
         target = transition

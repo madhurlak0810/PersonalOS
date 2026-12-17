@@ -58,6 +58,14 @@ export type Recommendation = components["schemas"]["Recommendation"];
 export type MatchState = components["schemas"]["MatchState"];
 export type CitedEvidence = components["schemas"]["CitedEvidence"];
 export type SimilarEvidence = components["schemas"]["SimilarEvidence"];
+export type OutcomeSummary = components["schemas"]["OutcomeSummary"];
+export type GroupSummary = components["schemas"]["GroupSummary"];
+export type Rate = components["schemas"]["Rate"];
+export type RecommendationTimeline = components["schemas"]["RecommendationTimeline"];
+export type TimelinePage = components["schemas"]["TimelinePage"];
+export type RecommendationKind = components["schemas"]["RecommendationKind"];
+export type OutcomeKind = components["schemas"]["OutcomeKind"];
+export type DecisionKind = components["schemas"]["DecisionKind"];
 export type { Guarded };
 
 /** `GET /v1/postings/matches` filters. `since` is an API timestamp (UTC, no offset). */
@@ -70,6 +78,30 @@ export interface MatchQuery {
   limit?: number;
   offset?: number;
 }
+
+/** `GET /v1/outcomes/*` filters. Times are API timestamps (UTC, no offset). */
+export interface OutcomeQueryParams {
+  since?: string;
+  until?: string;
+  kinds?: RecommendationKind[];
+  bands?: Recommendation[];
+  board?: string;
+  company?: string;
+  scoreBands?: string[];
+  limit?: number;
+  offset?: number;
+}
+
+/** Outcomes a person can record by hand, in lifecycle order. */
+export const MANUAL_OUTCOMES: readonly OutcomeKind[] = [
+  "application_submitted",
+  "recruiter_response",
+  "screen",
+  "interview",
+  "offer",
+  "rejected",
+  "withdrawn",
+];
 
 /** Every `Recommendation`, best first. */
 export const RECOMMENDATIONS: readonly Recommendation[] = ["APPLY", "MAYBE", "SKIP"];
@@ -249,6 +281,20 @@ function toApiError(response: Response, error: unknown): ApiError {
     isEnvelope(error) ? error : null,
     response.headers.get("X-Correlation-Id"),
   );
+}
+
+function outcomeParams(query: OutcomeQueryParams) {
+  return {
+    since: query.since || undefined,
+    until: query.until || undefined,
+    kind: query.kinds?.length ? query.kinds : undefined,
+    band: query.bands?.length ? query.bands : undefined,
+    board: query.board || undefined,
+    company: query.company || undefined,
+    score_band: query.scoreBands?.length ? query.scoreBands : undefined,
+    limit: query.limit,
+    offset: query.offset,
+  };
 }
 
 export function createApiClient({ baseUrl, token, fetch: fetchImpl }: ApiClientOptions) {
@@ -440,6 +486,61 @@ export function createApiClient({ baseUrl, token, fetch: fetchImpl }: ApiClientO
           },
         },
       });
+      if (data === undefined) throw toApiError(response, error);
+      return data;
+    },
+
+    /**
+     * The outcome report: response and interview rates by band, kind, board,
+     * score band and component, every rate beside its count. Below the
+     * minimum sample size a rate has no value and says "not enough data".
+     */
+    async outcomeSummary(query: OutcomeQueryParams = {}, minSample?: number): Promise<OutcomeSummary> {
+      const { data, error, response } = await client.GET("/v1/outcomes/summary", {
+        params: { query: { ...outcomeParams(query), min_sample: minSample } },
+      });
+      if (data === undefined) throw toApiError(response, error);
+      return data;
+    },
+
+    /** The caller's latest recommendations, newest first, each with its decisions and outcomes. */
+    async listRecommendations(query: OutcomeQueryParams = {}): Promise<TimelinePage> {
+      const { data, error, response } = await client.GET("/v1/outcomes/recommendations", {
+        params: { query: outcomeParams(query) },
+      });
+      if (data === undefined) throw toApiError(response, error);
+      return data;
+    },
+
+    /** Record something that happened off-system (a phone screen, a referral's answer). */
+    async recordOutcome(
+      recommendationId: string,
+      outcome: OutcomeKind,
+      note?: string,
+    ): Promise<RecommendationTimeline> {
+      const { data, error, response } = await client.POST(
+        "/v1/outcomes/recommendations/{recommendation_id}/outcomes",
+        {
+          params: { path: { recommendation_id: recommendationId } },
+          body: { outcome, note: note || null },
+        },
+      );
+      if (data === undefined) throw toApiError(response, error);
+      return data;
+    },
+
+    /** Accept or reject a recommendation. Accepting is not completing: nothing runs. */
+    async decideRecommendation(
+      recommendationId: string,
+      decision: "accepted" | "rejected",
+    ): Promise<RecommendationTimeline> {
+      const { data, error, response } = await client.POST(
+        "/v1/outcomes/recommendations/{recommendation_id}/decision",
+        {
+          params: { path: { recommendation_id: recommendationId } },
+          body: { decision },
+        },
+      );
       if (data === undefined) throw toApiError(response, error);
       return data;
     },

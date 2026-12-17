@@ -1681,6 +1681,55 @@
         "title": "ConstraintStatus",
         "type": "string"
       },
+      "CorrectionRequest": {
+        "additionalProperties": false,
+        "description": "What was wrong with a recommendation. What is left out is carried over.",
+        "properties": {
+          "band": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recommendation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecommendationKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "maxLength": 280,
+            "minLength": 1,
+            "title": "Note",
+            "type": "string"
+          },
+          "reasoning_summary": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Summary"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "title": "CorrectionRequest",
+        "type": "object"
+      },
       "CrawlStatus": {
         "description": "How a board answered the last time it was read.",
         "enum": [
@@ -1701,27 +1750,93 @@
         "title": "Decision",
         "type": "string"
       },
-      "DecisionRequest": {
+      "DecisionEntry": {
         "additionalProperties": false,
-        "description": "A reviewer's answer to one approval.",
+        "description": "One recorded decision.",
         "properties": {
-          "action_hash": {
-            "maxLength": 255,
-            "minLength": 1,
-            "title": "Action Hash",
+          "action_ref": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Ref"
+          },
+          "approval_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Id"
+          },
+          "decided_at": {
+            "format": "date-time",
+            "title": "Decided At",
             "type": "string"
           },
-          "approved": {
-            "title": "Approved",
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/DecisionKind"
+          },
+          "decision_id": {
+            "format": "uuid",
+            "title": "Decision Id",
+            "type": "string"
+          },
+          "executed": {
+            "default": false,
+            "title": "Executed",
             "type": "boolean"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
           }
         },
         "required": [
-          "approved",
-          "action_hash"
+          "decision_id",
+          "decision",
+          "decided_at"
         ],
-        "title": "DecisionRequest",
+        "title": "DecisionEntry",
         "type": "object"
+      },
+      "DecisionKind": {
+        "description": "What the user did with a recommendation.",
+        "enum": [
+          "accepted",
+          "rejected",
+          "ignored",
+          "expired"
+        ],
+        "title": "DecisionKind",
+        "type": "string"
       },
       "DecisionResponse": {
         "description": "The decision on record -- the same body for the first submission and any repeat.",
@@ -2306,6 +2421,72 @@
           "results"
         ],
         "title": "GoogleRevokeResponse",
+        "type": "object"
+      },
+      "GroupSummary": {
+        "additionalProperties": false,
+        "description": "The counts and rates of one group of recommendations.",
+        "properties": {
+          "decisions": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Decisions",
+            "type": "object"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "interview_rate": {
+            "$ref": "#/components/schemas/Rate"
+          },
+          "interviewed": {
+            "title": "Interviewed",
+            "type": "integer"
+          },
+          "median_days_to_first_response": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Days To First Response"
+          },
+          "recommendations": {
+            "title": "Recommendations",
+            "type": "integer"
+          },
+          "responded": {
+            "title": "Responded",
+            "type": "integer"
+          },
+          "response_rate": {
+            "$ref": "#/components/schemas/Rate"
+          },
+          "responses_timed": {
+            "default": 0,
+            "title": "Responses Timed",
+            "type": "integer"
+          },
+          "submitted": {
+            "title": "Submitted",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "group",
+          "recommendations",
+          "submitted",
+          "responded",
+          "interviewed",
+          "response_rate",
+          "interview_rate"
+        ],
+        "title": "GroupSummary",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -3122,6 +3303,257 @@
         "title": "JobMatch",
         "type": "object"
       },
+      "LedgerEntry": {
+        "additionalProperties": false,
+        "description": "One recommendation as stored, without what followed it.",
+        "properties": {
+          "action_ref": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Ref"
+          },
+          "application_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Id"
+          },
+          "band": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recommendation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "board": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Board"
+          },
+          "company": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Company"
+          },
+          "components": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Components",
+            "type": "object"
+          },
+          "correction_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Note"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "evidence_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence Ids",
+            "type": "array"
+          },
+          "evidence_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Version"
+          },
+          "job_posting_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Posting Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RecommendationKind"
+          },
+          "missing_requirements": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Requirements",
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "profile_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile Version"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "reasoning_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Summary"
+          },
+          "recommendation_id": {
+            "format": "uuid",
+            "title": "Recommendation Id",
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "score_band": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Band"
+          },
+          "scorer_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scorer Version"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "supersedes_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedes Id"
+          },
+          "workflow_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Id"
+          }
+        },
+        "required": [
+          "recommendation_id",
+          "kind",
+          "created_at"
+        ],
+        "title": "LedgerEntry",
+        "type": "object"
+      },
       "LimitHitView": {
         "description": "How often one actor was refused by one limit on one route.",
         "properties": {
@@ -3493,6 +3925,207 @@
         ],
         "title": "OperationRecovery",
         "type": "string"
+      },
+      "OutcomeEntry": {
+        "additionalProperties": false,
+        "description": "One recorded outcome.",
+        "properties": {
+          "application_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Id"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/OutcomeKind"
+          },
+          "outcome_id": {
+            "format": "uuid",
+            "title": "Outcome Id",
+            "type": "string"
+          },
+          "recorded_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recorded By"
+          },
+          "source": {
+            "$ref": "#/components/schemas/OutcomeSource"
+          }
+        },
+        "required": [
+          "outcome_id",
+          "outcome",
+          "source",
+          "occurred_at"
+        ],
+        "title": "OutcomeEntry",
+        "type": "object"
+      },
+      "OutcomeKind": {
+        "description": "What happened after a recommendation.",
+        "enum": [
+          "application_submitted",
+          "recruiter_response",
+          "screen",
+          "interview",
+          "offer",
+          "rejected",
+          "withdrawn",
+          "no_response"
+        ],
+        "title": "OutcomeKind",
+        "type": "string"
+      },
+      "OutcomeRequest": {
+        "additionalProperties": false,
+        "description": "Something that happened off-system.",
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 280,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Now when omitted.",
+            "title": "Occurred At"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/OutcomeKind"
+          }
+        },
+        "required": [
+          "outcome"
+        ],
+        "title": "OutcomeRequest",
+        "type": "object"
+      },
+      "OutcomeSource": {
+        "description": "Where an outcome came from.",
+        "enum": [
+          "lifecycle",
+          "recruiter_event",
+          "sweep",
+          "manual"
+        ],
+        "title": "OutcomeSource",
+        "type": "string"
+      },
+      "OutcomeSummary": {
+        "additionalProperties": false,
+        "description": "The outcome report: counts and rates, overall and by group, each with its sample size.",
+        "properties": {
+          "by_band": {
+            "items": {
+              "$ref": "#/components/schemas/GroupSummary"
+            },
+            "title": "By Band",
+            "type": "array"
+          },
+          "by_board": {
+            "items": {
+              "$ref": "#/components/schemas/GroupSummary"
+            },
+            "title": "By Board",
+            "type": "array"
+          },
+          "by_component": {
+            "items": {
+              "$ref": "#/components/schemas/GroupSummary"
+            },
+            "title": "By Component",
+            "type": "array"
+          },
+          "by_kind": {
+            "items": {
+              "$ref": "#/components/schemas/GroupSummary"
+            },
+            "title": "By Kind",
+            "type": "array"
+          },
+          "by_score_band": {
+            "items": {
+              "$ref": "#/components/schemas/GroupSummary"
+            },
+            "title": "By Score Band",
+            "type": "array"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "hints": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Hints",
+            "type": "array"
+          },
+          "min_sample_size": {
+            "title": "Min Sample Size",
+            "type": "integer"
+          },
+          "total": {
+            "$ref": "#/components/schemas/GroupSummary"
+          }
+        },
+        "required": [
+          "generated_at",
+          "min_sample_size",
+          "total",
+          "by_band",
+          "by_kind",
+          "by_board",
+          "by_score_band",
+          "by_component"
+        ],
+        "title": "OutcomeSummary",
+        "type": "object"
       },
       "PendingApprovalItem": {
         "description": "One request a reviewer is being asked to decide.",
@@ -4154,6 +4787,69 @@
         "title": "ProjectSummary",
         "type": "object"
       },
+      "Rate": {
+        "additionalProperties": false,
+        "description": "A rate that is never shown without its count.\n\n`value` is `None` below the minimum sample size, and `label` then says\n\"not enough data\"; `low` and `high` are the 95% Wilson interval.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "enough_data": {
+            "title": "Enough Data",
+            "type": "boolean"
+          },
+          "high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "count",
+          "total",
+          "enough_data",
+          "label"
+        ],
+        "title": "Rate",
+        "type": "object"
+      },
       "Recommendation": {
         "description": "What the run advises doing with one posting.",
         "enum": [
@@ -4163,6 +4859,78 @@
         ],
         "title": "Recommendation",
         "type": "string"
+      },
+      "RecommendationKind": {
+        "description": "What was recommended.",
+        "enum": [
+          "apply",
+          "maybe",
+          "skip",
+          "follow_up",
+          "reply",
+          "prep"
+        ],
+        "title": "RecommendationKind",
+        "type": "string"
+      },
+      "RecommendationStatus": {
+        "description": "Where a recommendation stands, derived from its decisions and outcomes.",
+        "enum": [
+          "open",
+          "accepted",
+          "completed",
+          "rejected",
+          "ignored",
+          "expired"
+        ],
+        "title": "RecommendationStatus",
+        "type": "string"
+      },
+      "RecommendationTimeline": {
+        "additionalProperties": false,
+        "description": "A recommendation with everything that followed it, oldest first.\n\n`decisions` and `outcomes` include those recorded against any\nrecommendation this one corrects. `superseded_by` is set on a row a\nlater correction replaced; the report counts only the latest.",
+        "properties": {
+          "decisions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DecisionEntry"
+            },
+            "title": "Decisions",
+            "type": "array"
+          },
+          "outcomes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/OutcomeEntry"
+            },
+            "title": "Outcomes",
+            "type": "array"
+          },
+          "recommendation": {
+            "$ref": "#/components/schemas/LedgerEntry"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RecommendationStatus"
+          },
+          "superseded_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded By"
+          }
+        },
+        "required": [
+          "recommendation",
+          "status"
+        ],
+        "title": "RecommendationTimeline",
+        "type": "object"
       },
       "RecoverableFailureView": {
         "description": "A node failure whose checkpoint is intact, so a resume can retry it.",
@@ -4817,6 +5585,50 @@
           "run_status"
         ],
         "title": "ThreadView",
+        "type": "object"
+      },
+      "TimelinePage": {
+        "additionalProperties": false,
+        "description": "One page of recommendations, newest first.",
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "timelines": {
+            "items": {
+              "$ref": "#/components/schemas/RecommendationTimeline"
+            },
+            "title": "Timelines",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "timelines",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "TimelinePage",
         "type": "object"
       },
       "TransitionEffect": {
@@ -5621,6 +6433,54 @@
         ],
         "title": "WorkflowStatusResponse",
         "type": "object"
+      },
+      "apps__api__routes__approvals__DecisionRequest": {
+        "additionalProperties": false,
+        "description": "A reviewer's answer to one approval.",
+        "properties": {
+          "action_hash": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Action Hash",
+            "type": "string"
+          },
+          "approved": {
+            "title": "Approved",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "approved",
+          "action_hash"
+        ],
+        "title": "DecisionRequest",
+        "type": "object"
+      },
+      "apps__api__routes__outcomes__DecisionRequest": {
+        "additionalProperties": false,
+        "description": "Accept or reject a recommendation. Ignored and expired are the system's to record.",
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/DecisionKind"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 280,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "title": "DecisionRequest",
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -5971,7 +6831,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DecisionRequest"
+                "$ref": "#/components/schemas/apps__api__routes__approvals__DecisionRequest"
               }
             }
           },
@@ -7188,6 +8048,640 @@
         "summary": "Revoke Google",
         "tags": [
           "integrations"
+        ]
+      }
+    },
+    "/v1/outcomes/recommendations": {
+      "get": {
+        "description": "The caller's latest recommendations, newest first, with their decisions and outcomes.",
+        "operationId": "list_recommendations_v1_outcomes_recommendations_get",
+        "parameters": [
+          {
+            "description": "Made at or after this time.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Made at or after this time.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "Made before this time.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Made before this time.",
+              "title": "Until"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/components/schemas/RecommendationKind"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "band",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/components/schemas/Recommendation"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Band"
+            }
+          },
+          {
+            "description": "Board token or provider.",
+            "in": "query",
+            "name": "board",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Board token or provider.",
+              "title": "Board"
+            }
+          },
+          {
+            "in": "query",
+            "name": "company",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Company"
+            }
+          },
+          {
+            "description": "As `0.6-0.8`.",
+            "in": "query",
+            "name": "score_band",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "As `0.6-0.8`.",
+              "title": "Score Band"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimelinePage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Recommendations",
+        "tags": [
+          "outcomes"
+        ]
+      }
+    },
+    "/v1/outcomes/recommendations/{recommendation_id}": {
+      "get": {
+        "description": "One recommendation: what it said, what was decided, what happened.",
+        "operationId": "get_recommendation_v1_outcomes_recommendations__recommendation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recommendation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Recommendation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecommendationTimeline"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Recommendation",
+        "tags": [
+          "outcomes"
+        ]
+      }
+    },
+    "/v1/outcomes/recommendations/{recommendation_id}/corrections": {
+      "post": {
+        "description": "Correct a recommendation: a new row that supersedes it. Returns the new one.",
+        "operationId": "correct_recommendation_v1_outcomes_recommendations__recommendation_id__corrections_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recommendation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Recommendation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecommendationTimeline"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Correct Recommendation",
+        "tags": [
+          "outcomes"
+        ]
+      }
+    },
+    "/v1/outcomes/recommendations/{recommendation_id}/decision": {
+      "post": {
+        "description": "Record that the caller accepted or rejected a recommendation. Accepting is not completing.",
+        "operationId": "decide_recommendation_v1_outcomes_recommendations__recommendation_id__decision_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recommendation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Recommendation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/apps__api__routes__outcomes__DecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecommendationTimeline"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Decide Recommendation",
+        "tags": [
+          "outcomes"
+        ]
+      }
+    },
+    "/v1/outcomes/recommendations/{recommendation_id}/outcomes": {
+      "post": {
+        "description": "Record an outcome by hand: a phone screen, a referral's answer.",
+        "operationId": "record_outcome_v1_outcomes_recommendations__recommendation_id__outcomes_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recommendation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Recommendation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutcomeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecommendationTimeline"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Record Outcome",
+        "tags": [
+          "outcomes"
+        ]
+      }
+    },
+    "/v1/outcomes/summary": {
+      "get": {
+        "description": "Response and interview rates by band, kind, board, score band and component, with counts.",
+        "operationId": "outcome_summary_v1_outcomes_summary_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "min_sample",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 10000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Min Sample"
+            }
+          },
+          {
+            "description": "Made at or after this time.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Made at or after this time.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "Made before this time.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Made before this time.",
+              "title": "Until"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/components/schemas/RecommendationKind"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "band",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/components/schemas/Recommendation"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Band"
+            }
+          },
+          {
+            "description": "Board token or provider.",
+            "in": "query",
+            "name": "board",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Board token or provider.",
+              "title": "Board"
+            }
+          },
+          {
+            "in": "query",
+            "name": "company",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Company"
+            }
+          },
+          {
+            "description": "As `0.6-0.8`.",
+            "in": "query",
+            "name": "score_band",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "As `0.6-0.8`.",
+              "title": "Score Band"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutcomeSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Outcome Summary",
+        "tags": [
+          "outcomes"
         ]
       }
     },

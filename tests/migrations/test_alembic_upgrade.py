@@ -58,6 +58,9 @@ EXPECTED_TABLES = {
     "documents",
     "job_boards",
     "posting_matches",
+    "recommendations",
+    "recommendation_decisions",
+    "recommendation_outcomes",
 }
 
 

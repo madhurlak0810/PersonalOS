@@ -27,6 +27,7 @@ from personalos.domain.integrations import (
     RevokeResult,
 )
 from personalos.domain.job_search import ActionPreview
+from personalos.domain.recommendations import OutcomeSummary, RecommendationTimeline
 
 #: Section order and headings. Done comes first so it cannot be mistaken for
 #: anything further down.
@@ -239,4 +240,98 @@ def _expiry(expires_at: datetime | None, now: datetime) -> str:
     return f"expires {stamp} (in {days} day{'s' if days != 1 else ''})"
 
 
-__all__ = ["render_approvals", "render_integration", "render_revocations", "render_workflow"]
+# --- The outcome report -------------------------------------------------------------
+
+
+def render_outcome_summary(summary: OutcomeSummary) -> str:
+    """The report as a table per grouping. Every rate is printed with its count.
+
+    A rate below the minimum sample size prints "not enough data" and its raw
+    count; never a percentage on its own.
+    """
+    lines = [
+        f"Outcomes (rates need at least {summary.min_sample_size} submitted; 95% Wilson intervals)",
+        "",
+    ]
+    sections = (
+        ("Overall", [summary.total]),
+        ("By recommendation band", summary.by_band),
+        ("By kind", summary.by_kind),
+        ("By board or provider", summary.by_board),
+        ("By score band", summary.by_score_band),
+        ("By score component", summary.by_component),
+    )
+    for title, groups in sections:
+        if not groups:
+            continue
+        lines.append(title)
+        lines.append(
+            f"  {'group':<22} {'recs':>5} {'subm':>5}  {'response rate':<34} "
+            f"{'interview rate':<34} median days"
+        )
+        for group in groups:
+            median = (
+                f"{group.median_days_to_first_response:.1f} (n={group.responses_timed})"
+                if group.median_days_to_first_response is not None
+                else "-"
+            )
+            lines.append(
+                f"  {group.group[:22]:<22} {group.recommendations:>5} {group.submitted:>5}  "
+                f"{group.response_rate.label:<34} {group.interview_rate.label:<34} {median}"
+            )
+        lines.append("")
+    if summary.hints:
+        lines.append("Possible miscalibration (suggestions only; scoring is not changed):")
+        lines.extend(f"  - {hint}" for hint in summary.hints)
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def render_timeline(timeline: RecommendationTimeline) -> str:
+    """One recommendation: what it said, what was decided, what happened, in order."""
+    entry = timeline.recommendation
+    header = f"{entry.recommendation_id}  {entry.kind.value}"
+    if entry.band is not None:
+        header += f" ({entry.band.value}"
+        header += f", score {entry.score:.2f})" if entry.score is not None else ")"
+    header += f"  [{timeline.status.value}]"
+    lines = [header]
+    about = [part for part in (entry.company, entry.board or entry.source) if part]
+    if about:
+        lines.append("  " + " / ".join(about))
+    lines.append(f"  made {entry.created_at:%Y-%m-%d %H:%M} UTC")
+    if entry.reasoning_summary:
+        lines.append(f"  why: {entry.reasoning_summary}")
+    if entry.missing_requirements:
+        lines.append("  missing: " + "; ".join(entry.missing_requirements))
+    lines.append(
+        f"  versions: scorer {entry.scorer_version or '-'}, profile "
+        f"{entry.profile_version if entry.profile_version is not None else '-'}, evidence "
+        f"{(entry.evidence_version or '-')[:12]}"
+    )
+    if entry.supersedes_id:
+        lines.append(f"  corrects {entry.supersedes_id}: {entry.correction_note or ''}")
+    if timeline.superseded_by:
+        lines.append(f"  corrected by {timeline.superseded_by}")
+    for decision in timeline.decisions:
+        ran = " (ran)" if decision.executed else ""
+        by = f" by {decision.decided_by}" if decision.decided_by else ""
+        lines.append(
+            f"  {decision.decided_at:%Y-%m-%d %H:%M}  decision: {decision.decision.value}{ran}{by}"
+        )
+    for outcome in timeline.outcomes:
+        note = f" -- {outcome.note}" if outcome.note else ""
+        lines.append(
+            f"  {outcome.occurred_at:%Y-%m-%d %H:%M}  outcome: {outcome.outcome.value} "
+            f"({outcome.source.value}){note}"
+        )
+    return "\n".join(lines) + "\n"
+
+
+__all__ = [
+    "render_approvals",
+    "render_integration",
+    "render_outcome_summary",
+    "render_revocations",
+    "render_timeline",
+    "render_workflow",
+]

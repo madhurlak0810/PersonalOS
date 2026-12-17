@@ -206,6 +206,7 @@ period of `0` keeps that class forever.
 | Drafts | `RETENTION_DRAFTS_DAYS` (180) | Superseded resume and cover-letter versions. | The newest version of each draft. Any version whose id appears in an executed action's record, the audit trail or the outbox. Every version on an application that was submitted. Every recruiter reply (each version is a separate reply that may have been sent). |
 | Retired evidence | `RETENTION_RETIRED_EVIDENCE_DAYS` (30) | Evidence chunks a newer resume no longer contains, once no remaining draft cites them. | Active evidence. Any chunk a remaining artifact version cites. |
 | Closed postings | `RETENTION_CLOSED_POSTINGS_DAYS` (30) | Job postings closed (missing from two successful crawls of their board in a row) longer than the period, and their embeddings and `posting_matches` rows. | Open postings. Any posting an application points to (`applications.job_posting_id`), however long ago it closed. |
+| Recommendations | `RETENTION_RECOMMENDATIONS_DAYS` (730) | A recommendation ledger chain -- the recommendation, the corrections of it, and every decision and outcome recorded against them -- once every one of those is older than the period. | Any chain with a decision or outcome newer than the period. A chain is never split: the report never sees an outcome without its recommendation. |
 
 Retention never removes the audit trail: `audit_events`, `policy_decisions`,
 `approvals` and `tool_executions`. It never removes an application, nor the
@@ -246,8 +247,9 @@ selects whose data (default `API_ACTOR`), as in the other CLI commands.
 
 | Command | Deletes | Keeps |
 | --- | --- | --- |
-| `purge application <id>` | The application and everything derived from it: its drafts, recruiter messages with their commitments and embeddings, status history and projection, follow-up checkpoints, and outbox events about it. | Other applications. The job posting. Evidence. The audit trail, which still records that actions happened. |
+| `purge application <id>` | The application and everything derived from it: its drafts, recruiter messages with their commitments and embeddings, status history and projection, follow-up checkpoints, outbox events about it, and the recommendation ledger's record of it (its outcomes, and the follow-up, reply and prep recommendations made for it). | Other applications. The job posting. Evidence. The audit trail, which still records that actions happened. |
 | `purge email` | Every recruiter message of yours, with commitments and embeddings, every recruiter-reply draft, and the inbox's `email.*` events. | Applications, in whatever status mail moved them to. The mailbox cursor, so the next poll does not import the same mail again. Run `auth google --revoke` to stop polling. |
+| `purge outcomes` | Your recommendation ledger: every recommendation, correction, decision and outcome. | Applications and postings. The ledger starts again empty. |
 | `purge all` | Every row of every table, the audit trail included. | Connection references (`credentials`) and the users they belong to. `auth google --revoke` removes them and their keychain entries. |
 
 Every purge, in the same transaction, appends one audit entry:

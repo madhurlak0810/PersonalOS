@@ -1270,5 +1270,255 @@ def purge_all(actor_id: str | None, yes: bool, dry_run: bool):
     _run_purge(PurgeScope.ALL, actor_id=actor_id, yes=yes, dry_run=dry_run)
 
 
+@purge.command("outcomes")
+@_purge_actor_option
+@_purge_yes_option
+@_purge_dry_run_option
+def purge_outcomes(actor_id: str | None, yes: bool, dry_run: bool):
+    """Delete your recommendation ledger: every recommendation, decision and outcome.
+
+    Applications and postings stay. The ledger starts again empty.
+    """
+    from personalos.domain.retention import PurgeScope
+
+    _run_purge(PurgeScope.OUTCOMES, actor_id=actor_id, yes=yes, dry_run=dry_run)
+
+
+# --- Recommendation ledger -----------------------------------------------------------
+#
+# The same shapes as `/v1/outcomes`, scoped by `--actor` the way the API is
+# scoped by its token (API_ACTOR by default). Nothing here changes scoring.
+
+
+def _outcome_query(since, until, kinds, bands, board, company, score_bands, limit=50, offset=0):
+    from personalos.domain.job_search import Recommendation
+    from personalos.domain.recommendations import OutcomeQuery, RecommendationKind
+
+    return OutcomeQuery(
+        since=since,
+        until=until,
+        kinds=tuple(RecommendationKind(kind) for kind in kinds),
+        bands=tuple(Recommendation(band) for band in bands),
+        board=board or None,
+        company=company or None,
+        score_bands=tuple(score_bands),
+        limit=limit,
+        offset=offset,
+    )
+
+
+def _recommendation_kinds():
+    from personalos.domain.recommendations import RecommendationKind
+
+    return [kind.value for kind in RecommendationKind]
+
+
+def _outcome_kinds():
+    from personalos.domain.recommendations import OutcomeKind
+
+    return [kind.value for kind in OutcomeKind]
+
+
+def _outcome_filters(command):
+    """The filters `outcomes report` and `outcomes list` share."""
+    options = [
+        click.option(
+            "--since", type=click.DateTime(), default=None, help="Made at or after (UTC)."
+        ),
+        click.option("--until", type=click.DateTime(), default=None, help="Made before (UTC)."),
+        click.option(
+            "--kind",
+            "kinds",
+            multiple=True,
+            type=click.Choice(_recommendation_kinds()),
+            help="Only this kind (repeatable).",
+        ),
+        click.option(
+            "--band",
+            "bands",
+            multiple=True,
+            type=click.Choice(["APPLY", "MAYBE", "SKIP"]),
+            help="Only this recommendation band (repeatable).",
+        ),
+        click.option("--board", default=None, help="A board token or a provider."),
+        click.option("--company", default=None, help="Only this company."),
+        click.option("--score-band", "score_bands", multiple=True, help="As 0.6-0.8 (repeatable)."),
+        click.option(
+            "--actor", "actor_id", default=None, help="Whose ledger: API_ACTOR by default."
+        ),
+        click.option(
+            "--json", "as_json", is_flag=True, help="Print the API response body instead."
+        ),
+    ]
+    for option in reversed(options):
+        command = option(command)
+    return command
+
+
+@cli.group()
+def outcomes():
+    """The recommendation ledger: what was recommended, decided and what happened."""
+
+
+@outcomes.command("report")
+@_outcome_filters
+@click.option(
+    "--min-sample",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Rates need this many submitted (default: OUTCOME_MIN_SAMPLE_SIZE).",
+)
+def outcomes_report(
+    since, until, kinds, bands, board, company, score_bands, actor_id, as_json, min_sample
+):
+    """Response and interview rates by band, kind, board, score band and component.
+
+    Every rate is shown with its count; below the minimum sample size it says
+    "not enough data" instead of a percentage.
+    """
+    from personalos.bootstrap import build_recommendation_ledger
+    from personalos.cli_views import render_outcome_summary
+
+    summary = build_recommendation_ledger().summary(
+        _outcome_query(since, until, kinds, bands, board, company, score_bands),
+        access=_cli_access(actor_id),
+        min_sample_size=min_sample,
+    )
+    click.echo(summary.model_dump_json(indent=2) if as_json else render_outcome_summary(summary))
+
+
+@outcomes.command("list")
+@_outcome_filters
+@click.option("--limit", default=20, show_default=True, type=click.IntRange(1, 200))
+@click.option("--offset", default=0, type=click.IntRange(min=0))
+def outcomes_list(
+    since, until, kinds, bands, board, company, score_bands, actor_id, as_json, limit, offset
+):
+    """The latest recommendations, newest first, each with its decisions and outcomes."""
+    from personalos.bootstrap import build_recommendation_ledger
+    from personalos.cli_views import render_timeline
+
+    page = build_recommendation_ledger().page(
+        _outcome_query(
+            since, until, kinds, bands, board, company, score_bands, limit=limit, offset=offset
+        ),
+        access=_cli_access(actor_id),
+    )
+    if as_json:
+        click.echo(page.model_dump_json(indent=2))
+        return
+    if not page.timelines:
+        click.echo("No recommendations recorded yet.")
+        return
+    click.echo("\n".join(render_timeline(item) for item in page.timelines))
+    click.echo(f"{page.offset + 1}-{page.offset + len(page.timelines)} of {page.total}")
+
+
+@outcomes.command("show")
+@click.argument("recommendation_id", type=click.UUID)
+@click.option("--actor", "actor_id", default=None, help="Whose ledger: API_ACTOR by default.")
+@click.option("--json", "as_json", is_flag=True, help="Print the API response body instead.")
+def outcomes_show(recommendation_id, actor_id: str | None, as_json: bool):
+    """One recommendation's timeline: what it said, what was decided, what happened."""
+    from personalos.bootstrap import build_recommendation_ledger
+    from personalos.cli_views import render_timeline
+
+    timeline = build_recommendation_ledger().timeline(
+        recommendation_id, access=_cli_access(actor_id)
+    )
+    if timeline is None:
+        raise click.ClickException(f"recommendation '{recommendation_id}' not found")
+    click.echo(timeline.model_dump_json(indent=2) if as_json else render_timeline(timeline))
+
+
+@outcomes.command("record")
+@click.argument("recommendation_id", type=click.UUID)
+@click.argument("outcome", type=click.Choice(_outcome_kinds()))
+@click.option(
+    "--at", "occurred_at", type=click.DateTime(), default=None, help="When (UTC); now by default."
+)
+@click.option("--note", default=None, help="A short note: no message text, no secrets.")
+@click.option("--actor", "actor_id", default=None, help="Whose ledger: API_ACTOR by default.")
+def outcomes_record(recommendation_id, outcome: str, occurred_at, note, actor_id):
+    """Record an outcome that happened off-system: a phone screen, a referral's answer."""
+    from personalos.bootstrap import build_recommendation_ledger
+    from personalos.cli_views import render_timeline
+    from personalos.domain.recommendations import OutcomeKind
+
+    access = _cli_access(actor_id)
+    timeline = _profile_call(
+        lambda: build_recommendation_ledger().record_outcome(
+            recommendation_id,
+            OutcomeKind(outcome),
+            access=access,
+            actor=access.actor_id,
+            occurred_at=occurred_at,
+            note=note,
+        )
+    )
+    click.echo(render_timeline(timeline))
+
+
+@outcomes.command("decide")
+@click.argument("recommendation_id", type=click.UUID)
+@click.argument("decision", type=click.Choice(["accepted", "rejected"]))
+@click.option("--note", default=None, help="A short note.")
+@click.option("--actor", "actor_id", default=None, help="Whose ledger: API_ACTOR by default.")
+def outcomes_decide(recommendation_id, decision: str, note, actor_id):
+    """Record that you accepted or rejected a recommendation. Accepting is not completing."""
+    from personalos.bootstrap import build_recommendation_ledger
+    from personalos.cli_views import render_timeline
+    from personalos.domain.recommendations import DecisionKind
+
+    access = _cli_access(actor_id)
+    timeline = _profile_call(
+        lambda: build_recommendation_ledger().decide(
+            recommendation_id,
+            DecisionKind(decision),
+            access=access,
+            actor=access.actor_id,
+            note=note,
+        )
+    )
+    click.echo(render_timeline(timeline))
+
+
+@outcomes.command("correct")
+@click.argument("recommendation_id", type=click.UUID)
+@click.option("--note", required=True, help="What was wrong.")
+@click.option("--kind", type=click.Choice(_recommendation_kinds()), default=None)
+@click.option("--band", type=click.Choice(["APPLY", "MAYBE", "SKIP"]), default=None)
+@click.option("--reasoning", default=None, help="A corrected reasoning summary.")
+@click.option("--actor", "actor_id", default=None, help="Whose ledger: API_ACTOR by default.")
+def outcomes_correct(recommendation_id, note, kind, band, reasoning, actor_id):
+    """Correct a recommendation: a new row that supersedes it. The old one is kept as it was."""
+    from personalos.bootstrap import build_recommendation_ledger
+    from personalos.cli_views import render_timeline
+    from personalos.domain.job_search import Recommendation
+    from personalos.domain.recommendations import RecommendationKind
+
+    access = _cli_access(actor_id)
+    timeline = _profile_call(
+        lambda: build_recommendation_ledger().correct(
+            recommendation_id,
+            access=access,
+            actor=access.actor_id,
+            note=note,
+            kind=RecommendationKind(kind) if kind else None,
+            band=Recommendation(band) if band else None,
+            reasoning_summary=reasoning,
+        )
+    )
+    click.echo(render_timeline(timeline))
+
+
+@outcomes.command("sweep")
+def outcomes_sweep():
+    """Record ignored recommendations and unanswered applications now, as the worker does."""
+    from personalos.bootstrap import build_recommendation_ledger
+
+    _print_json(build_recommendation_ledger().sweep())
+
+
 if __name__ == "__main__":
     cli()

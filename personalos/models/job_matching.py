@@ -79,9 +79,12 @@ class StructuredLLMSemanticAssessor:
         *,
         system_prompt: str | None = None,
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        provider: str | None = None,
     ):
         if model is None:
             raise ValueError("StructuredLLMSemanticAssessor requires a chat model")
+        #: The gateway's provider name (`anthropic`, `ollama`, ...), for the ledger.
+        self.provider = provider
         if max_attempts < 1:
             raise ValueError("max_attempts must be at least 1")
         self.system_prompt = system_prompt or ASSESSOR_SYSTEM_PROMPT

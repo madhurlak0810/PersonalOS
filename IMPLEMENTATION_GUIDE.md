@@ -1087,6 +1087,52 @@ match for its inputs and scores (and stores) only what is missing; applying
 still goes through the approval interrupt. Tests:
 `tests/unit/test_posting_matches.py`.
 
+**Recommendation ledger** (`personalos.persistence.recommendations`). What a
+run recommended, what the user did with it, and what happened afterwards,
+in three append-only tables. `recommendations` holds one row per verdict --
+apply, maybe or skip on every ranked posting (recorded at `shortlist`), and
+every follow-up, reply or prep action a run puts to the user (recorded at
+`request_approval`) -- with its score and components, a reasoning summary
+composed from numbers and component names, the cited evidence ids, the
+missing requirements (short phrases, redacted), and the scorer, profile and
+evidence versions and model it was made from. A row is keyed by
+`ledger_dedupe_key` (who, kind, subject, versions), so a retried step or the
+next run on the same inputs writes nothing new; a new profile, evidence or
+scorer version is a new row. A correction is a new row naming the one it
+supersedes (`supersedes_id`); nothing is edited. `recommendation_decisions`
+records accepted, rejected, ignored (no decision within
+`RECOMMENDATION_DECISION_WINDOW_DAYS`, by the `recommendation_ledger` sweep)
+or expired (an approval nobody answered), with the approval id and whether
+the action then actually ran (`executed`, written by
+`execute_approved_actions`): a recommendation is *completed* only once it
+did, or once the application went in. `recommendation_outcomes` records
+submitted, recruiter response, screen, interview, offer, rejected, withdrawn
+and `no_response` (after `OUTCOME_NO_RESPONSE_DAYS`). Outcomes are staged in
+the same transaction as their cause by `ApplicationRepository.update_status`
+and the recruiter event store, against the application's originating
+recommendation (the latest verdict on its posting); an application no
+recommendation led to records nothing. Only ids, enums and the
+classification are read from mail, never a body.
+
+`personalos.cli outcomes report` and `GET /v1/outcomes/summary` report counts
+and rates -- response and interview rate by band, kind, board or provider,
+score band and score component, and the median days to a first response --
+filtered by time, kind, band, board or provider, company and score band. Every
+rate is printed beside its count with a 95% Wilson interval, and below
+`OUTCOME_MIN_SAMPLE_SIZE` it reads "not enough data" instead of a percentage.
+The report may hint that a band looks miscalibrated (a lower band answered
+more often, with intervals that do not overlap); it never changes scoring --
+that is a new scorer version through the eval harness. `outcomes list`,
+`show`, `record`, `decide` and `correct` (and the matching `/v1/outcomes`
+routes, and the UI's Outcomes tab at `#/outcomes`) read the timelines and
+take decisions and off-system outcomes by hand, all scoped by the caller's
+`ActorScope`. The ledger is backed up with everything else, kept for
+`RETENTION_RECOMMENDATIONS_DAYS`, and removed by `purge outcomes`. Tests:
+`tests/unit/test_recommendation_ledger.py` and the ledger case in
+`tests/adversarial/test_telemetry_redaction.py`. For a populated ledger to
+look at: `python -m tests.fixtures.recommendation_ledger /tmp/ledger.db`, then
+`DATABASE_URL=sqlite:////tmp/ledger.db python -m personalos.cli outcomes report`.
+
 The graph has a recruiter-response branch off the end (`handle_recruiter_response` ->
 `create_follow_up_checkpoint`), which loops an owed reply back through the same
 approval sequence. Recruiter handling and follow-up checkpoints live here
@@ -2050,6 +2096,7 @@ Settings come from the environment, then `.env` in the working directory.
 | `DISCOVERY_JITTER_FRACTION` / `DISCOVERY_INITIAL_SPREAD_SECONDS` / `DISCOVERY_MAX_BACKOFF_SECONDS` | `0.1` / `300` / `604800` | Up to how much later than its interval a board is crawled; how soon a new board is; the longest a failing board's doubling backoff grows. |
 | `DISCOVERY_MAX_POSTINGS_PER_BOARD` / `DISCOVERY_POSTING_WINDOW_DAYS` | `2000` / `14` | Most postings one crawl of one board keeps; how recently a posting must have been listed for a run to read it. |
 | `POSTING_MATCHES_ENABLED` / `POSTING_MATCH_REFRESH_SECONDS` / `POSTING_MATCH_DIGEST_SECONDS` | `true` / `3600` / `86400` | Score each discovered or changed posting against every profile into `posting_matches` (`GET /v1/postings/matches`); how often stale matches are re-scored; how often the `postings.matched` digest event is staged (at most once per candidate per interval). |
+| `RECOMMENDATION_LEDGER_ENABLED` / `RECOMMENDATION_DECISION_WINDOW_DAYS` / `OUTCOME_NO_RESPONSE_DAYS` / `OUTCOME_MIN_SAMPLE_SIZE` | `true` / `14` / `21` / `5` | Keep every recommendation with its decisions and outcomes (`outcomes report`); days before an undecided one is recorded as ignored; days before an unanswered submission is `no_response`; submitted applications a rate needs before it is shown as a percentage. |
 | `DISCOVERY_HOST_INTERVALS` | `{}` | JSON, host to seconds between requests, to hold a host slower than its adapter's own pace (never faster). |
 | `LLM_GATEWAY_CONFIG` | empty (rules) | A `ModelConfig` JSON file, such as those in `evals/model_benchmarks/configs/`. |
 | `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` | `ollama` / empty (`nomic-embed-text`) | `ollama`, `hashing` or `openai`. After a change, run `reembed`. |
@@ -2080,7 +2127,7 @@ Settings come from the environment, then `.env` in the working directory.
 | `BACKUP_KEEP_DAILY` / `BACKUP_KEEP_WEEKLY` | `7` / `4` | Rotation: the newest backup of each of the last N days and M weeks that have one. |
 | `BACKUP_KEY_REF` | `cred://backup/encryption-key` | Where the backup key is in the secret store. `backup key export` prints it. |
 | `RETENTION_ENABLED` / `RETENTION_SWEEP_SECONDS` | `true` / `86400` | The worker's daily retention sweep. |
-| `RETENTION_*_DAYS` | 30 to 180 | Days per data class (processed events, workflow history, failed payloads, email content, drafts, retired evidence); `0` keeps forever. See [docs/BACKUP_AND_RETENTION.md](docs/BACKUP_AND_RETENTION.md#retention). |
+| `RETENTION_*_DAYS` | 30 to 730 | Days per data class (processed events, workflow history, failed payloads, email content, drafts, retired evidence, closed postings, recommendations); `0` keeps forever. See [docs/BACKUP_AND_RETENTION.md](docs/BACKUP_AND_RETENTION.md#retention). |
 | `REDIS_URL` | `redis://localhost:6379/0` | Optional MCP response cache. |
 
 ---

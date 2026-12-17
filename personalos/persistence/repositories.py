@@ -51,6 +51,7 @@ from personalos.persistence.models import (
     WorkflowModel,
     WorkflowRunModel,
 )
+from personalos.persistence.recommendations import stage_status_outcome
 
 
 def _cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -680,6 +681,17 @@ class ApplicationRepository:
             status=new_status.value,
             last_event_id=event.id,
             commit=False,
+        )
+        # The recommendation ledger's outcome, if this move is one (submitted,
+        # a response, an interview, ...), committed with the move or not at all.
+        stage_status_outcome(
+            self.session,
+            application_id=application_id,
+            user_id=db_application.user_id,
+            job_posting_id=db_application.job_posting_id,
+            status=new_status,
+            source_ref=f"event_log:{event.id}",
+            occurred_at=now,
         )
         if commit:
             self.session.commit()

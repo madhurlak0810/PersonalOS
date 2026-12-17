@@ -2001,3 +2001,144 @@ class PostingMatchModel(Base):
         Index("ix_posting_matches_job_posting_id", "job_posting_id"),
         Index("ix_posting_matches_user_scored_at", "user_id", "scored_at"),
     )
+
+
+# --- Recommendation ledger ------------------------------------------------------
+
+
+class RecommendationModel(Base):
+    """ORM model for one recommendation this system made. Append-only.
+
+    Written once, by `personalos.persistence.recommendations`, and never
+    updated: a correction is a new row whose `supersedes_id` names the row it
+    replaces. `dedupe_key` (`personalos.domain.recommendations.ledger_dedupe_key`)
+    is who, what, about which subject and from which inputs, so the same
+    verdict re-made by a retried step or the next run is not a second row.
+
+    `job_posting_id` and `application_id` are ids, not foreign keys: a
+    posting retention removes, or an application a purge removes, leaves the
+    decision history it was part of in place. Nothing here is posting,
+    resume or email text -- ids, enums, numbers, the versions the verdict was
+    made from, and a short reasoning summary this system composed.
+    """
+
+    __tablename__ = "recommendations"
+
+    id = Column(GUID(), primary_key=True, default=uuid4)
+    user_id = Column(GUID(), ForeignKey("users.id"), nullable=False)
+    actor_id = Column(String(255), nullable=True)
+    workflow_id = Column(GUID(), nullable=True)
+    job_posting_id = Column(GUID(), nullable=True)
+    application_id = Column(GUID(), nullable=True)
+    #: The approval-gated action it proposed, when it proposed one.
+    action_id = Column(GUID(), nullable=True)
+    subject_key = Column(String(255), nullable=False)
+    kind = Column(String(16), nullable=False)
+    band = Column(String(8), nullable=True)
+    score = Column(Float, nullable=True)
+    components = Column(JSON, nullable=False, default={})
+    reasoning_summary = Column(Text, nullable=True)
+    evidence_ids = Column(JSON, nullable=False, default=[])
+    missing_requirements = Column(JSON, nullable=False, default=[])
+    scorer_version = Column(String(100), nullable=True)
+    profile_version = Column(Integer, nullable=True)
+    evidence_version = Column(String(64), nullable=True)
+    model = Column(String(255), nullable=True)
+    provider = Column(String(64), nullable=True)
+    board = Column(String(255), nullable=True)
+    source = Column(String(64), nullable=True)
+    company = Column(String(255), nullable=True)
+    supersedes_id = Column(GUID(), ForeignKey("recommendations.id"), nullable=True)
+    correction_note = Column(Text, nullable=True)
+    dedupe_key = Column(String(64), nullable=False, unique=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('apply', 'maybe', 'skip', 'follow_up', 'reply', 'prep')",
+            name="ck_recommendations_kind",
+        ),
+        CheckConstraint(
+            "band IS NULL OR band IN ('APPLY', 'MAYBE', 'SKIP')",
+            name="ck_recommendations_band",
+        ),
+        Index("ix_recommendations_user_created_at", "user_id", "created_at"),
+        Index("ix_recommendations_user_posting", "user_id", "job_posting_id"),
+        Index("ix_recommendations_application_id", "application_id"),
+        Index("ix_recommendations_action_id", "action_id"),
+        Index("ix_recommendations_supersedes_id", "supersedes_id"),
+    )
+
+
+class RecommendationDecisionModel(Base):
+    """ORM model for what the user did with a recommendation. Append-only; the latest counts.
+
+    `executed` is True only when the approved action actually ran and
+    succeeded: an approval alone does not complete a recommendation.
+    `dedupe_key` makes a retried write a no-op (`action:<id>` for a decision
+    on an approval, `ignored` for the sweep's).
+    """
+
+    __tablename__ = "recommendation_decisions"
+
+    id = Column(GUID(), primary_key=True, default=uuid4)
+    recommendation_id = Column(GUID(), ForeignKey("recommendations.id"), nullable=False)
+    user_id = Column(GUID(), ForeignKey("users.id"), nullable=False)
+    decision = Column(String(16), nullable=False)
+    approval_id = Column(GUID(), nullable=True)
+    action_id = Column(GUID(), nullable=True)
+    executed = Column(Boolean, nullable=False, default=False)
+    decided_by = Column(String(255), nullable=True)
+    note = Column(Text, nullable=True)
+    dedupe_key = Column(String(255), nullable=False, unique=True)
+    decided_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        CheckConstraint(
+            "decision IN ('accepted', 'rejected', 'ignored', 'expired')",
+            name="ck_recommendation_decisions_decision",
+        ),
+        Index("ix_recommendation_decisions_recommendation_id", "recommendation_id"),
+        Index("ix_recommendation_decisions_user_id", "user_id"),
+    )
+
+
+class RecommendationOutcomeModel(Base):
+    """ORM model for one thing that happened after a recommendation. Append-only.
+
+    `source` says where it came from (a lifecycle transition, a classified
+    recruiter message, the sweep, or a person) and `source_ref` which row
+    (`event_log:<id>`, `communication_events:<id>`). `dedupe_key` is unique,
+    so a redelivered event records nothing twice.
+    """
+
+    __tablename__ = "recommendation_outcomes"
+
+    id = Column(GUID(), primary_key=True, default=uuid4)
+    recommendation_id = Column(GUID(), ForeignKey("recommendations.id"), nullable=False)
+    user_id = Column(GUID(), ForeignKey("users.id"), nullable=False)
+    application_id = Column(GUID(), nullable=True)
+    outcome = Column(String(32), nullable=False)
+    source = Column(String(32), nullable=False)
+    source_ref = Column(String(255), nullable=True)
+    note = Column(Text, nullable=True)
+    recorded_by = Column(String(255), nullable=True)
+    dedupe_key = Column(String(255), nullable=False, unique=True)
+    occurred_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        CheckConstraint(
+            "outcome IN ('application_submitted', 'recruiter_response', 'screen', 'interview', "
+            "'offer', 'rejected', 'withdrawn', 'no_response')",
+            name="ck_recommendation_outcomes_outcome",
+        ),
+        CheckConstraint(
+            "source IN ('lifecycle', 'recruiter_event', 'sweep', 'manual')",
+            name="ck_recommendation_outcomes_source",
+        ),
+        Index("ix_recommendation_outcomes_recommendation_id", "recommendation_id"),
+        Index("ix_recommendation_outcomes_application_id", "application_id"),
+        Index("ix_recommendation_outcomes_user_id", "user_id"),
+    )

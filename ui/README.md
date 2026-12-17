@@ -16,6 +16,11 @@ The operator UI: Vite, React and TypeScript. Screens, routed by the URL hash:
   posting's recommendation and score, the requirements it covers with the evidence
   chunk each cites, what it is missing, and the chunks behind the similarity score.
   Filters by recommendation, board, company, date and open or closed.
+- `#/outcomes`: the recommendation ledger from `GET /v1/outcomes/summary` and
+  `GET /v1/outcomes/recommendations`: response and interview rates by band, kind,
+  board, score band and component, each beside its count ("not enough data" below
+  the minimum sample, never a bare percentage), and each recommendation's timeline,
+  where an off-system outcome can be recorded and an open one accepted or rejected.
 - `#/audit`: the audit trail searched (`GET /v1/audit`) by workflow, application,
   actor, action and time range, a page at a time, newest first.
 - `#/integrations`: integration health from `GET /v1/integrations` (Phase J checks),
