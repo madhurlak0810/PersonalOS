@@ -61,9 +61,13 @@ from personalos.persistence.models import (
     JobPostingModel,
     MessageEmbeddingModel,
     PostingMatchModel,
+    RecommendationDecisionModel,
+    RecommendationModel,
+    RecommendationOutcomeModel,
     ToolExecutionModel,
     WorkflowRunModel,
 )
+from personalos.persistence.recommendations import delete_recommendations
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +129,7 @@ class RetentionSweeper:
             RetentionClass.DRAFTS: self._drafts,
             RetentionClass.RETIRED_EVIDENCE: self._retired_evidence,
             RetentionClass.CLOSED_POSTINGS: self._closed_postings,
+            RetentionClass.RECOMMENDATIONS: self._recommendations,
         }
         for retention_class in RETENTION_ORDER:
             cutoff = self.policy.cutoff(retention_class, now)
@@ -342,6 +347,55 @@ class RetentionSweeper:
             "posting_matches": matches,
             "job_postings": delete_ids(session, JobPostingModel, JobPostingModel.id, expired),
         }
+
+    def _recommendations(self, session: Session, cutoff: datetime, now: datetime) -> dict:
+        """Ledger chains whose every row, decision and outcome is older than `cutoff`.
+
+        A chain goes whole -- the latest row, the rows it corrects, and every
+        decision and outcome recorded against any of them -- so the report
+        never sees a recommendation without its history, or an outcome
+        without its recommendation. A chain with anything recent stays.
+        """
+        superseded = session.query(RecommendationModel.supersedes_id).filter(
+            RecommendationModel.supersedes_id.isnot(None)
+        )
+        heads = (
+            session.query(RecommendationModel)
+            .filter(
+                RecommendationModel.created_at < cutoff,
+                RecommendationModel.id.notin_(superseded.scalar_subquery()),
+            )
+            .all()
+        )
+        expired: list = []
+        for head in heads:
+            chain = [head.id]
+            current = head
+            while current.supersedes_id is not None:
+                older = session.get(RecommendationModel, current.supersedes_id)
+                if older is None:
+                    break
+                chain.append(older.id)
+                current = older
+            recent_decision = (
+                session.query(RecommendationDecisionModel.id)
+                .filter(
+                    RecommendationDecisionModel.recommendation_id.in_(chain),
+                    RecommendationDecisionModel.decided_at >= cutoff,
+                )
+                .first()
+            )
+            recent_outcome = (
+                session.query(RecommendationOutcomeModel.id)
+                .filter(
+                    RecommendationOutcomeModel.recommendation_id.in_(chain),
+                    RecommendationOutcomeModel.occurred_at >= cutoff,
+                )
+                .first()
+            )
+            if recent_decision is None and recent_outcome is None:
+                expired.extend(chain)
+        return delete_recommendations(session, expired)
 
 
 def cited_evidence_ids(session: Session) -> set[str]:

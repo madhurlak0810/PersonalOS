@@ -220,3 +220,11 @@ fieldset.field { border: none; padding: 0; margin: 0; }
   .fields { grid-template-columns: 1fr; }
   .fields dt { margin-top: 0.4rem; }
 }
+
+/* Outcomes: one table per grouping; every rate printed with its count. */
+.outcome-table { width: 100%; border-collapse: collapse; margin: 0.75rem 0; font-size: 0.85rem; }
+.outcome-table caption { text-align: left; font-weight: 600; padding-bottom: 0.25rem; }
+.outcome-table th, .outcome-table td { text-align: left; padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--border); }
+.outcome-table thead th { font-weight: 600; color: var(--muted, inherit); }
+.timeline { margin: 0.4rem 0; padding-left: 1.1rem; }
+.inline-form { display: flex; gap: 0.5rem; align-items: flex-end; flex-wrap: wrap; margin-top: 0.4rem; }

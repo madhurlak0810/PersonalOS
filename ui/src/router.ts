@@ -7,6 +7,7 @@
  *   #/applications/{id}     one application
  *   #/workflows/{id}        one workflow: live progress, failures, audit trail
  *   #/matches               tracked posting matches
+ *   #/outcomes              the recommendation ledger: rates and timelines
  *   #/audit                 the audit trail, searched
  *   #/integrations          integration health
  */
@@ -16,6 +17,7 @@ export type Route =
   | { name: "approvals" }
   | { name: "board" }
   | { name: "matches" }
+  | { name: "outcomes" }
   | { name: "application"; id: string }
   | { name: "workflow"; id: string }
   | { name: "audit" }
@@ -28,6 +30,7 @@ export function parseRoute(hash: string): Route {
   const [head, id] = parts;
   if (head === "board" && parts.length === 1) return { name: "board" };
   if (head === "matches" && parts.length === 1) return { name: "matches" };
+  if (head === "outcomes" && parts.length === 1) return { name: "outcomes" };
   if (head === "audit" && parts.length === 1) return { name: "audit" };
   if (head === "integrations" && parts.length === 1) return { name: "integrations" };
   if (head === "applications" && id && UUID.test(id)) return { name: "application", id };
@@ -39,6 +42,7 @@ export const href = {
   approvals: () => "#/approvals",
   board: () => "#/board",
   matches: () => "#/matches",
+  outcomes: () => "#/outcomes",
   application: (id: string) => `#/applications/${encodeURIComponent(id)}`,
   workflow: (id: string) => `#/workflows/${encodeURIComponent(id)}`,
   audit: () => "#/audit",

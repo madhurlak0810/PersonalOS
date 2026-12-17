@@ -8,6 +8,7 @@ import { ApprovalsInbox } from "./components/ApprovalsInbox";
 import { AuditSearch } from "./components/AuditSearch";
 import { WorkflowAudit } from "./components/AuditTrail";
 import { IntegrationsHealth } from "./components/IntegrationsHealth";
+import { Outcomes } from "./components/Outcomes";
 import { PostingMatches } from "./components/PostingMatches";
 import { TokenForm } from "./components/TokenForm";
 import { WorkflowFailures } from "./components/WorkflowFailures";
@@ -104,6 +105,9 @@ export function App({ apiBaseUrl, fetch }: Props) {
           <a href={href.matches()} aria-current={route.name === "matches" ? "page" : undefined}>
             Matches
           </a>
+          <a href={href.outcomes()} aria-current={route.name === "outcomes" ? "page" : undefined}>
+            Outcomes
+          </a>
           <a href={href.audit()} aria-current={route.name === "audit" ? "page" : undefined}>
             Audit
           </a>
@@ -177,6 +181,8 @@ function Screen({
       );
     case "matches":
       return <PostingMatches client={client} onUnauthenticated={onUnauthenticated} />;
+    case "outcomes":
+      return <Outcomes client={client} onUnauthenticated={onUnauthenticated} />;
     case "audit":
       return <AuditSearch client={client} onUnauthenticated={onUnauthenticated} />;
     case "integrations":

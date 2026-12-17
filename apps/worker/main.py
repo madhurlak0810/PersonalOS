@@ -85,6 +85,7 @@ from personalos.bootstrap import (
     build_pending_checkpoint_store,
     build_policy_engine,
     build_posting_match_store,
+    build_recommendation_ledger,
     build_retention_sweeper,
     build_worker_command_queue,
     build_workflow_thread_registry,
@@ -591,6 +592,7 @@ def build_scheduler(
     ]
     sweeps.extend(_data_lifecycle_sweeps(session_factory))
     sweeps.extend(_posting_match_sweeps(session_factory, clock))
+    sweeps.extend(_recommendation_ledger_sweeps(session_factory, clock))
     if discovery is not None:
         sweeps.append(
             ScheduledSweep("job_discovery", settings.discovery_sweep_seconds, discovery.sweep.sweep)
@@ -695,6 +697,26 @@ def _posting_match_sweeps(
     return [
         ScheduledSweep("posting_match_refresh", settings.posting_match_refresh_seconds, refresh),
         ScheduledSweep("posting_match_digest", interval, digest),
+    ]
+
+
+def _recommendation_ledger_sweeps(
+    session_factory: Callable[[], Any], clock: Callable[[], datetime] | None
+) -> list[ScheduledSweep]:
+    """The ledger's sweep: what silence means.
+
+    A recommendation left without a decision past
+    RECOMMENDATION_DECISION_WINDOW_DAYS is recorded as ignored, and a
+    submission nobody answered within OUTCOME_NO_RESPONSE_DAYS as
+    `no_response`. It only records; it changes no scoring.
+    """
+    if not settings.recommendation_ledger_enabled:
+        return []
+    ledger = build_recommendation_ledger(session_factory, clock=clock)
+    return [
+        ScheduledSweep(
+            "recommendation_ledger", settings.recommendation_ledger_sweep_seconds, ledger.sweep
+        )
     ]
 
 

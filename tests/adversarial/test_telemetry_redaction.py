@@ -326,3 +326,134 @@ async def test_no_secret_or_posting_text_reaches_telemetry_from_discovery(tmp_pa
     for where, texts in (("labels", labels), ("logs", logs), ("spans", _span_text(spans))):
         leaks = [t[:200] for t in texts if any(needle in str(t) for needle in needles)]
         assert leaks == [], where
+
+
+async def test_no_secret_or_email_body_reaches_the_recommendation_ledger(tmp_path, captured):
+    """The ledger keeps ids and short structured fields: never a secret, never an email body.
+
+    A Job Search run records its verdicts (with the secret in a missing
+    requirement and in the reasoning it is handed), then recruiter mail
+    carrying the email body and the secret is recorded against the
+    application. The ledger's rows, the log lines and the spans are searched
+    for both.
+    """
+    from datetime import datetime, timedelta
+    from uuid import uuid4
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from personalos.domain.job_search import Recommendation
+    from personalos.domain.models import ApplicationStatus
+    from personalos.domain.models import CommunicationEventClassification as C
+    from personalos.domain.ownership import SYSTEM_ACCESS
+    from personalos.domain.recommendations import (
+        OutcomeQuery,
+        RecommendationDraft,
+        RecommendationKind,
+    )
+    from personalos.persistence.models import (
+        Base,
+        RecommendationDecisionModel,
+        RecommendationModel,
+        RecommendationOutcomeModel,
+        UserModel,
+    )
+    from personalos.persistence.recommendations import SqlRecommendationLedger
+    from personalos.persistence.recruiter_events import SqlRecruiterEventStore
+    from personalos.persistence.repositories import ApplicationRepository, JobPostingRepository
+    from tests.unit.test_recommendation_ledger import build_graph, run
+    from tests.unit.test_recruiter_events import event, message
+
+    spans, _reader, stream = captured
+    engine = create_engine(f"sqlite:///{tmp_path / 'ledger.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    now = datetime(2026, 12, 1, 9, 0)
+    ledger = SqlRecommendationLedger(factory, clock=lambda: now)
+
+    # A run's verdicts, through the graph.
+    await run(build_graph(ledger))
+
+    # A verdict handed the secret and a fragment of the body as text.
+    user_id = uuid4()
+    session = factory()
+    session.add(UserModel(id=user_id))
+    session.commit()
+    posting = JobPostingRepository(session).create(
+        source="greenhouse",
+        source_job_id="REQ-48213",
+        title="Senior Backend Engineer",
+        company="Acme, Inc.",
+        description_hash="a" * 64,
+        dedupe_key=f"posting:{uuid4()}",
+    )
+    posting_id = posting.id
+    session.close()
+    ledger.record(
+        [
+            RecommendationDraft(
+                user_id=user_id,
+                kind=RecommendationKind.APPLY,
+                subject_key="posting-with-a-secret",
+                job_posting_id=posting_id,
+                band=Recommendation.APPLY,
+                score=0.9,
+                reasoning_summary=f"APPLY; token {SECRET} seen in the posting",
+                missing_requirements=(f"api key {SECRET}",),
+            )
+        ]
+    )
+
+    # The application goes in, and the recruiter answers with the body and the secret.
+    session = factory()
+    applications = ApplicationRepository(session)
+    application = applications.create(job_posting_id=posting_id, user_id=user_id)
+    for step in (
+        ApplicationStatus.SAVED,
+        ApplicationStatus.PREPARING,
+        ApplicationStatus.READY_TO_APPLY,
+        ApplicationStatus.APPLIED,
+    ):
+        applications.update_status(application.id, step, now=now)
+    session.close()
+    store = SqlRecruiterEventStore(factory, clock=lambda: now + timedelta(days=1))
+    mail = message(
+        body=EMAIL_BODY,
+        subject=f"Interview for REQ-48213 ({SECRET})",
+        received_at=now + timedelta(days=1),
+    )
+    await store.record(
+        event(mail, await store.candidates(user_id), classification=C.INTERVIEW_INVITE),
+        transition=ApplicationStatus.INTERVIEWING,
+    )
+    summary = ledger.summary(OutcomeQuery(), access=SYSTEM_ACCESS)
+
+    # The outcome did land: the check below is not vacuous.
+    session = factory()
+    try:
+        outcomes = [row.outcome for row in session.query(RecommendationOutcomeModel).all()]
+        stored = [
+            str({c.name: getattr(row, c.name) for c in row.__table__.columns})
+            for model in (
+                RecommendationModel,
+                RecommendationDecisionModel,
+                RecommendationOutcomeModel,
+            )
+            for row in session.query(model).all()
+        ]
+    finally:
+        session.close()
+    assert "interview" in outcomes
+    assert summary.total.recommendations == 2
+
+    needles = (SECRET, *BODY_FRAGMENTS)
+    logs = stream.getvalue().splitlines()
+    for where, texts in (
+        ("ledger", stored),
+        ("report", [summary.model_dump_json()]),
+        ("logs", logs),
+        ("spans", _span_text(spans)),
+    ):
+        leaks = [t[:200] for t in texts if any(needle in str(t) for needle in needles)]
+        assert leaks == [], where

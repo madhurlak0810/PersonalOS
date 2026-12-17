@@ -511,6 +511,22 @@ class HybridJobMatcher:
         ).hexdigest()
         return f"{SCORER_VERSION}+{digest[:12]}"
 
+    @property
+    def model_identity(self) -> tuple[str | None, str | None]:
+        """`(provider, model)` of the assessor, for the recommendation ledger.
+
+        `("rules", None)` when the assessor declines (no model configured).
+        """
+        assessor = self.assessor
+        model = getattr(assessor, "model_name", None)
+        provider = getattr(assessor, "provider", None)
+        if provider is None and model is None:
+            provider = "rules"
+        return (
+            provider if isinstance(provider, str) else None,
+            model if isinstance(model, str) else None,
+        )
+
     async def match(self, posting: NormalizedPosting, profile: SearchProfile) -> JobMatch:
         """Return the scored, explained, evidence-grounded verdict on one posting."""
         config = self.config

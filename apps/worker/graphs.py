@@ -93,6 +93,7 @@ from personalos.bootstrap import (
     build_policy_engine,
     build_posting_catalog,
     build_posting_store,
+    build_recommendation_ledger,
     build_recruiter_event_store,
     build_reply_drafter,
     build_search_profile_store,
@@ -282,6 +283,13 @@ def default_job_search_ports(
         "calendar_reader": calendar,
         "application_transitioner": build_application_transitioner(session_factory=session_factory),
         "inbound_message_reader": inbound_reader,
+        # Every verdict, and every follow-up, reply or prep the run proposes,
+        # with what the user decided (`outcomes report` reads it).
+        "recommendation_ledger": (
+            build_recommendation_ledger(session_factory)
+            if settings.recommendation_ledger_enabled
+            else None
+        ),
     }
     stubs = {
         "providers": board_stubs,

@@ -332,6 +332,18 @@ class TrackedMatchScorer:
         self.matcher = matcher
         self.store = store
 
+    @property
+    def version(self) -> str | None:
+        """The matcher's version: what the recommendation ledger records a verdict under."""
+        version = getattr(self.matcher, "version", None)
+        return version if isinstance(version, str) else None
+
+    @property
+    def model_identity(self) -> tuple[str | None, str | None] | None:
+        """`(provider, model)` behind the matcher's assessment, when it says."""
+        identity = getattr(self.matcher, "model_identity", None)
+        return identity if isinstance(identity, tuple) else None
+
     async def score(self, posting: NormalizedPosting, profile: SearchProfile) -> ScoredPosting:
         """The posting with its stored (or freshly scored) match."""
         tracked = self._tracked(posting, profile)

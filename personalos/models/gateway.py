@@ -354,7 +354,9 @@ class ModelGateway:
         spec, kwargs = self._spec(ModelRole.SEMANTIC_ASSESSOR)
         if spec.provider == "rules":
             return DecliningSemanticAssessor()
-        return StructuredLLMSemanticAssessor(self._chat_model(spec), **kwargs)
+        return StructuredLLMSemanticAssessor(
+            self._chat_model(spec), provider=spec.provider, **kwargs
+        )
 
     def draft_writer(self) -> StructuredLLMDraftWriter | None:
         """The draft writer, or None: there is no deterministic one to stand in."""

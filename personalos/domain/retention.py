@@ -48,6 +48,10 @@ class RetentionClass(str, Enum):
     #: application references, and their embeddings. A posting an
     #: application points to is never removed.
     CLOSED_POSTINGS = "closed_postings"
+    #: The recommendation ledger: a recommendation, its corrections, decisions
+    #: and outcomes, removed together once the newest row of the chain is
+    #: older than the period.
+    RECOMMENDATIONS = "recommendations"
 
 
 #: Days each class is kept. 0 keeps it forever.
@@ -61,6 +65,9 @@ DEFAULT_RETENTION_DAYS: Mapping[RetentionClass, int] = {
     RetentionClass.DRAFTS: 180,
     RetentionClass.RETIRED_EVIDENCE: 30,
     RetentionClass.CLOSED_POSTINGS: 30,
+    # Two years: the report needs history to say anything, and a ledger row is
+    # ids and numbers, not content.
+    RetentionClass.RECOMMENDATIONS: 730,
 }
 
 #: The order classes are applied in. Drafts go before retired evidence, so
@@ -73,6 +80,7 @@ RETENTION_ORDER: tuple[RetentionClass, ...] = (
     RetentionClass.DRAFTS,
     RetentionClass.RETIRED_EVIDENCE,
     RetentionClass.CLOSED_POSTINGS,
+    RetentionClass.RECOMMENDATIONS,
 )
 
 #: The audit trail. Retention never deletes from these tables; only a purge
@@ -154,6 +162,8 @@ class PurgeScope(str, Enum):
     #: Everything read out of or written for email: recruiter messages, their
     #: commitments and embeddings, reply drafts, and the inbox's events.
     EMAIL = "email"
+    #: The recommendation ledger: every recommendation, decision and outcome.
+    OUTCOMES = "outcomes"
     #: Everything, the audit trail included. Connection references
     #: (`credentials`) stay; `auth google --revoke` removes them.
     ALL = "all"

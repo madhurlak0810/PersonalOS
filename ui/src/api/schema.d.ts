@@ -581,6 +581,126 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/outcomes/recommendations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Recommendations
+         * @description The caller's latest recommendations, newest first, with their decisions and outcomes.
+         */
+        get: operations["list_recommendations_v1_outcomes_recommendations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/outcomes/recommendations/{recommendation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Recommendation
+         * @description One recommendation: what it said, what was decided, what happened.
+         */
+        get: operations["get_recommendation_v1_outcomes_recommendations__recommendation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/outcomes/recommendations/{recommendation_id}/corrections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Correct Recommendation
+         * @description Correct a recommendation: a new row that supersedes it. Returns the new one.
+         */
+        post: operations["correct_recommendation_v1_outcomes_recommendations__recommendation_id__corrections_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/outcomes/recommendations/{recommendation_id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decide Recommendation
+         * @description Record that the caller accepted or rejected a recommendation. Accepting is not completing.
+         */
+        post: operations["decide_recommendation_v1_outcomes_recommendations__recommendation_id__decision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/outcomes/recommendations/{recommendation_id}/outcomes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Outcome
+         * @description Record an outcome by hand: a phone screen, a referral's answer.
+         */
+        post: operations["record_outcome_v1_outcomes_recommendations__recommendation_id__outcomes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/outcomes/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Outcome Summary
+         * @description Response and interview rates by band, kind, board, score band and component, with counts.
+         */
+        get: operations["outcome_summary_v1_outcomes_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/postings/matches": {
         parameters: {
             query?: never;
@@ -1549,6 +1669,18 @@ export interface components {
          */
         ConstraintStatus: "passed" | "failed" | "unknown";
         /**
+         * CorrectionRequest
+         * @description What was wrong with a recommendation. What is left out is carried over.
+         */
+        CorrectionRequest: {
+            band?: components["schemas"]["Recommendation"] | null;
+            kind?: components["schemas"]["RecommendationKind"] | null;
+            /** Note */
+            note: string;
+            /** Reasoning Summary */
+            reasoning_summary?: string | null;
+        };
+        /**
          * CrawlStatus
          * @description How a board answered the last time it was read.
          * @enum {string}
@@ -1561,15 +1693,41 @@ export interface components {
          */
         Decision: "allow" | "deny" | "require_approval";
         /**
-         * DecisionRequest
-         * @description A reviewer's answer to one approval.
+         * DecisionEntry
+         * @description One recorded decision.
          */
-        DecisionRequest: {
-            /** Action Hash */
-            action_hash: string;
-            /** Approved */
-            approved: boolean;
+        DecisionEntry: {
+            /** Action Ref */
+            action_ref?: string | null;
+            /** Approval Id */
+            approval_id?: string | null;
+            /**
+             * Decided At
+             * Format: date-time
+             */
+            decided_at: string;
+            /** Decided By */
+            decided_by?: string | null;
+            decision: components["schemas"]["DecisionKind"];
+            /**
+             * Decision Id
+             * Format: uuid
+             */
+            decision_id: string;
+            /**
+             * Executed
+             * @default false
+             */
+            executed: boolean;
+            /** Note */
+            note?: string | null;
         };
+        /**
+         * DecisionKind
+         * @description What the user did with a recommendation.
+         * @enum {string}
+         */
+        DecisionKind: "accepted" | "rejected" | "ignored" | "expired";
         /**
          * DecisionResponse
          * @description The decision on record -- the same body for the first submission and any repeat.
@@ -1849,6 +2007,35 @@ export interface components {
         GoogleRevokeResponse: {
             /** Results */
             results: components["schemas"]["RevokeResult"][];
+        };
+        /**
+         * GroupSummary
+         * @description The counts and rates of one group of recommendations.
+         */
+        GroupSummary: {
+            /** Decisions */
+            decisions?: {
+                [key: string]: number;
+            };
+            /** Group */
+            group: string;
+            interview_rate: components["schemas"]["Rate"];
+            /** Interviewed */
+            interviewed: number;
+            /** Median Days To First Response */
+            median_days_to_first_response?: number | null;
+            /** Recommendations */
+            recommendations: number;
+            /** Responded */
+            responded: number;
+            response_rate: components["schemas"]["Rate"];
+            /**
+             * Responses Timed
+             * @default 0
+             */
+            responses_timed: number;
+            /** Submitted */
+            submitted: number;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -2220,6 +2407,72 @@ export interface components {
             };
         };
         /**
+         * LedgerEntry
+         * @description One recommendation as stored, without what followed it.
+         */
+        LedgerEntry: {
+            /** Action Ref */
+            action_ref?: string | null;
+            /** Application Id */
+            application_id?: string | null;
+            band?: components["schemas"]["Recommendation"] | null;
+            /** Board */
+            board?: string | null;
+            /** Company */
+            company?: string | null;
+            /** Components */
+            components?: {
+                [key: string]: number;
+            };
+            /** Correction Note */
+            correction_note?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Evidence Ids
+             * @default []
+             */
+            evidence_ids: string[];
+            /** Evidence Version */
+            evidence_version?: string | null;
+            /** Job Posting Id */
+            job_posting_id?: string | null;
+            kind: components["schemas"]["RecommendationKind"];
+            /**
+             * Missing Requirements
+             * @default []
+             */
+            missing_requirements: string[];
+            /** Model */
+            model?: string | null;
+            /** Profile Version */
+            profile_version?: number | null;
+            /** Provider */
+            provider?: string | null;
+            /** Reasoning Summary */
+            reasoning_summary?: string | null;
+            /**
+             * Recommendation Id
+             * Format: uuid
+             */
+            recommendation_id: string;
+            /** Score */
+            score?: number | null;
+            /** Score Band */
+            score_band?: string | null;
+            /** Scorer Version */
+            scorer_version?: string | null;
+            /** Source */
+            source?: string | null;
+            /** Supersedes Id */
+            supersedes_id?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+        };
+        /**
          * LimitHitView
          * @description How often one actor was refused by one limit on one route.
          */
@@ -2383,6 +2636,82 @@ export interface components {
          * @enum {string}
          */
         OperationRecovery: "replay_stored_receipt" | "reconcile_before_send";
+        /**
+         * OutcomeEntry
+         * @description One recorded outcome.
+         */
+        OutcomeEntry: {
+            /** Application Id */
+            application_id?: string | null;
+            /** Note */
+            note?: string | null;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            outcome: components["schemas"]["OutcomeKind"];
+            /**
+             * Outcome Id
+             * Format: uuid
+             */
+            outcome_id: string;
+            /** Recorded By */
+            recorded_by?: string | null;
+            source: components["schemas"]["OutcomeSource"];
+        };
+        /**
+         * OutcomeKind
+         * @description What happened after a recommendation.
+         * @enum {string}
+         */
+        OutcomeKind: "application_submitted" | "recruiter_response" | "screen" | "interview" | "offer" | "rejected" | "withdrawn" | "no_response";
+        /**
+         * OutcomeRequest
+         * @description Something that happened off-system.
+         */
+        OutcomeRequest: {
+            /** Note */
+            note?: string | null;
+            /**
+             * Occurred At
+             * @description Now when omitted.
+             */
+            occurred_at?: string | null;
+            outcome: components["schemas"]["OutcomeKind"];
+        };
+        /**
+         * OutcomeSource
+         * @description Where an outcome came from.
+         * @enum {string}
+         */
+        OutcomeSource: "lifecycle" | "recruiter_event" | "sweep" | "manual";
+        /**
+         * OutcomeSummary
+         * @description The outcome report: counts and rates, overall and by group, each with its sample size.
+         */
+        OutcomeSummary: {
+            /** By Band */
+            by_band: components["schemas"]["GroupSummary"][];
+            /** By Board */
+            by_board: components["schemas"]["GroupSummary"][];
+            /** By Component */
+            by_component: components["schemas"]["GroupSummary"][];
+            /** By Kind */
+            by_kind: components["schemas"]["GroupSummary"][];
+            /** By Score Band */
+            by_score_band: components["schemas"]["GroupSummary"][];
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
+            /** Hints */
+            hints?: string[];
+            /** Min Sample Size */
+            min_sample_size: number;
+            total: components["schemas"]["GroupSummary"];
+        };
         /**
          * PendingApprovalItem
          * @description One request a reviewer is being asked to decide.
@@ -2709,11 +3038,70 @@ export interface components {
             title: string;
         };
         /**
+         * Rate
+         * @description A rate that is never shown without its count.
+         *
+         *     `value` is `None` below the minimum sample size, and `label` then says
+         *     "not enough data"; `low` and `high` are the 95% Wilson interval.
+         */
+        Rate: {
+            /** Count */
+            count: number;
+            /** Enough Data */
+            enough_data: boolean;
+            /** High */
+            high?: number | null;
+            /** Label */
+            label: string;
+            /** Low */
+            low?: number | null;
+            /** Total */
+            total: number;
+            /** Value */
+            value?: number | null;
+        };
+        /**
          * Recommendation
          * @description What the run advises doing with one posting.
          * @enum {string}
          */
         Recommendation: "APPLY" | "MAYBE" | "SKIP";
+        /**
+         * RecommendationKind
+         * @description What was recommended.
+         * @enum {string}
+         */
+        RecommendationKind: "apply" | "maybe" | "skip" | "follow_up" | "reply" | "prep";
+        /**
+         * RecommendationStatus
+         * @description Where a recommendation stands, derived from its decisions and outcomes.
+         * @enum {string}
+         */
+        RecommendationStatus: "open" | "accepted" | "completed" | "rejected" | "ignored" | "expired";
+        /**
+         * RecommendationTimeline
+         * @description A recommendation with everything that followed it, oldest first.
+         *
+         *     `decisions` and `outcomes` include those recorded against any
+         *     recommendation this one corrects. `superseded_by` is set on a row a
+         *     later correction replaced; the report counts only the latest.
+         */
+        RecommendationTimeline: {
+            /**
+             * Decisions
+             * @default []
+             */
+            decisions: components["schemas"]["DecisionEntry"][];
+            /**
+             * Outcomes
+             * @default []
+             */
+            outcomes: components["schemas"]["OutcomeEntry"][];
+            recommendation: components["schemas"]["LedgerEntry"];
+            status: components["schemas"]["RecommendationStatus"];
+            /** Superseded By */
+            superseded_by?: string | null;
+        };
         /**
          * RecoverableFailureView
          * @description A node failure whose checkpoint is intact, so a resume can retry it.
@@ -3038,6 +3426,22 @@ export interface components {
             waiting: boolean;
         };
         /**
+         * TimelinePage
+         * @description One page of recommendations, newest first.
+         */
+        TimelinePage: {
+            /** Limit */
+            limit: number;
+            /** Next Offset */
+            next_offset?: number | null;
+            /** Offset */
+            offset: number;
+            /** Timelines */
+            timelines: components["schemas"]["RecommendationTimeline"][];
+            /** Total */
+            total: number;
+        };
+        /**
          * TransitionEffect
          * @description Something outside this system a manual transition asks to have done.
          *
@@ -3307,6 +3711,25 @@ export interface components {
              */
             workflow_id: string;
         };
+        /**
+         * DecisionRequest
+         * @description A reviewer's answer to one approval.
+         */
+        apps__api__routes__approvals__DecisionRequest: {
+            /** Action Hash */
+            action_hash: string;
+            /** Approved */
+            approved: boolean;
+        };
+        /**
+         * DecisionRequest
+         * @description Accept or reject a recommendation. Ignored and expired are the system's to record.
+         */
+        apps__api__routes__outcomes__DecisionRequest: {
+            decision: components["schemas"]["DecisionKind"];
+            /** Note */
+            note?: string | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -3480,7 +3903,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DecisionRequest"];
+                "application/json": components["schemas"]["apps__api__routes__approvals__DecisionRequest"];
             };
         };
         responses: {
@@ -4150,6 +4573,229 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GoogleRevokeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_recommendations_v1_outcomes_recommendations_get: {
+        parameters: {
+            query?: {
+                /** @description Made at or after this time. */
+                since?: string | null;
+                /** @description Made before this time. */
+                until?: string | null;
+                kind?: components["schemas"]["RecommendationKind"][] | null;
+                band?: components["schemas"]["Recommendation"][] | null;
+                /** @description Board token or provider. */
+                board?: string | null;
+                company?: string | null;
+                /** @description As `0.6-0.8`. */
+                score_band?: string[] | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimelinePage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_recommendation_v1_outcomes_recommendations__recommendation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recommendation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecommendationTimeline"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    correct_recommendation_v1_outcomes_recommendations__recommendation_id__corrections_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recommendation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecommendationTimeline"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    decide_recommendation_v1_outcomes_recommendations__recommendation_id__decision_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recommendation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["apps__api__routes__outcomes__DecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecommendationTimeline"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_outcome_v1_outcomes_recommendations__recommendation_id__outcomes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recommendation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OutcomeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecommendationTimeline"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    outcome_summary_v1_outcomes_summary_get: {
+        parameters: {
+            query?: {
+                min_sample?: number | null;
+                /** @description Made at or after this time. */
+                since?: string | null;
+                /** @description Made before this time. */
+                until?: string | null;
+                kind?: components["schemas"]["RecommendationKind"][] | null;
+                band?: components["schemas"]["Recommendation"][] | null;
+                /** @description Board token or provider. */
+                board?: string | null;
+                company?: string | null;
+                /** @description As `0.6-0.8`. */
+                score_band?: string[] | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutcomeSummary"];
                 };
             };
             /** @description Validation Error */

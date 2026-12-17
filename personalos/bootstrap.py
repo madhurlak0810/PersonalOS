@@ -148,6 +148,7 @@ from personalos.persistence.pending_checkpoints import (
 from personalos.persistence.policy_log import SqlPolicyDecisionLog
 from personalos.persistence.posting_matches import SqlPostingMatchStore, SqlPostingVectors
 from personalos.persistence.purge import DataPurger
+from personalos.persistence.recommendations import SqlRecommendationLedger
 from personalos.persistence.recruiter_events import SqlRecruiterEventStore
 from personalos.persistence.reembedding import SqlReembedStore
 from personalos.persistence.reply_drafts import SqlReplyApplicationLookup, SqlReplyDraftStore
@@ -646,6 +647,20 @@ def build_posting_match_store(
     """The `posting_matches` table, for the consumer, the sweeps and the API."""
     kwargs = {"clock": clock} if clock is not None else {}
     return SqlPostingMatchStore(session_factory, **kwargs)
+
+
+def build_recommendation_ledger(
+    session_factory=SessionLocal, *, clock: Callable[[], datetime] | None = None
+) -> SqlRecommendationLedger:
+    """The recommendation ledger, for the Job Search graph, the sweep, the CLI and the API."""
+    kwargs = {"clock": clock} if clock is not None else {}
+    return SqlRecommendationLedger(
+        session_factory,
+        decision_window_days=settings.recommendation_decision_window_days,
+        no_response_days=settings.outcome_no_response_days,
+        min_sample_size=settings.outcome_min_sample_size,
+        **kwargs,
+    )
 
 
 def read_stored_posting(source: str, raw: dict) -> NormalizedPosting | None:
@@ -2357,6 +2372,7 @@ def retention_policy_from_settings() -> RetentionPolicy:
             RetentionClass.DRAFTS: settings.retention_drafts_days,
             RetentionClass.RETIRED_EVIDENCE: settings.retention_retired_evidence_days,
             RetentionClass.CLOSED_POSTINGS: settings.retention_closed_postings_days,
+            RetentionClass.RECOMMENDATIONS: settings.retention_recommendations_days,
         }
     )
 
@@ -2378,6 +2394,7 @@ def build_data_purger(session_factory: Callable[[], object] = SessionLocal) -> D
 __all__ = [
     "build_backup_service",
     "build_data_purger",
+    "build_recommendation_ledger",
     "build_restore_service",
     "build_retention_sweeper",
     "import_backup_key",

@@ -177,6 +177,7 @@ from personalos.domain.interview_scheduling import (
     plan_interview_schedule,
 )
 from personalos.domain.job_search import (
+    APPROVAL_EXPIRY_ACTOR,
     MAX_POSTINGS_PER_RUN,
     PAYLOAD_ATTACHMENTS,
     PAYLOAD_BODY,
@@ -224,6 +225,13 @@ from personalos.domain.outbound_email import (
     PAYLOAD_EVIDENCE_IDS,
     PAYLOAD_GMAIL_DRAFT_ID,
     PAYLOAD_THREAD_ID,
+)
+from personalos.domain.recommendations import (
+    ActionDecision,
+    DecisionKind,
+    RecommendationDraft,
+    RecommendationKind,
+    kind_for_band,
 )
 from personalos.domain.recruiter_events import (
     DEFAULT_CORRELATION_THRESHOLD,
@@ -657,6 +665,25 @@ class RecruiterReplyDrafter(Protocol):
         ...
 
 
+class RecommendationLedger(Protocol):
+    """Keeps the recommendations this subgraph makes, and what became of them.
+
+    `personalos.persistence.recommendations.SqlRecommendationLedger` in a
+    deployment. Optional: without it a run behaves exactly as before and
+    nothing is kept. A ledger that fails never fails the run -- the graph
+    logs the failure (ids only) and carries on, because the ledger observes
+    the work rather than taking part in it.
+    """
+
+    def record(self, drafts: Sequence[RecommendationDraft]) -> Sequence[UUID]:
+        """Store each recommendation once (a repeat of the same one is a no-op)."""
+        ...
+
+    def record_action_decisions(self, decisions: Sequence[ActionDecision]) -> int:
+        """Record what became of approval-gated actions recommendations proposed."""
+        ...
+
+
 # ---------------------------------------------------------------------------
 # Default pure implementations
 # ---------------------------------------------------------------------------
@@ -1056,6 +1083,7 @@ class JobSearchGraph:
         calendar_reader: CalendarReader | None = None,
         application_transitioner: ApplicationTransitioner | None = None,
         inbound_message_reader: InboundMessageReader | None = None,
+        recommendation_ledger: RecommendationLedger | None = None,
         prep_blocks: Sequence[PrepBlockSpec] = DEFAULT_PREP_BLOCKS,
         working_hours: WorkingHours | None = None,
         correlation_threshold: float = DEFAULT_CORRELATION_THRESHOLD,
@@ -1137,6 +1165,9 @@ class JobSearchGraph:
         # action whose status change nothing could then write would leave the
         # board saying the opposite of what was done.
         self.application_transitioner = application_transitioner
+        # Optional: the recommendation ledger. Off, a run keeps nothing of
+        # what it recommended beyond its own state.
+        self.recommendation_ledger = recommendation_ledger
         self.prep_blocks = tuple(prep_blocks)
         self.working_hours = working_hours or WorkingHours()
         self.correlation_threshold = correlation_threshold
@@ -1556,7 +1587,9 @@ class JobSearchGraph:
         ranked = sorted(scored, key=lambda item: (-item.score, item.posting.dedupe_key))
         return {"ranked_postings": _dump(ranked)}
 
-    def shortlist(self, state: JobSearchState) -> dict[str, Any]:
+    def shortlist(
+        self, state: JobSearchState, config: RunnableConfig | None = None
+    ) -> dict[str, Any]:
         """Take the top-ranked postings that clear the score floor and are grounded.
 
         Two gates, both able to empty the shortlist: a posting below
@@ -1564,7 +1597,19 @@ class JobSearchGraph:
         a posting whose match is not grounded in the candidate's record is
         dropped even if it scored well -- an ungrounded match is a coincidence
         in the job text, not a reason to apply.
+
+        Every ranked posting's verdict -- shortlisted or not -- goes to the
+        recommendation ledger when one is wired, so a SKIP the user applied to
+        anyway is on record too. Taking `config` for the workflow id.
         """
+        result = self._shortlist(state)
+        if self.recommendation_ledger is not None:
+            self._ledger_record(
+                lambda: self._posting_drafts(state, result["shortlist"], config), "verdicts"
+            )
+        return result
+
+    def _shortlist(self, state: JobSearchState) -> dict[str, Any]:
         profile = _require_profile(state)
         ranked = _load(ScoredPosting, state.get("ranked_postings"))
         checks = {
@@ -1587,6 +1632,251 @@ class JobSearchGraph:
             entries.append(ShortlistEntry(rank=len(entries) + 1, scored=item, evidence=check))
 
         return {"shortlist": _dump(entries)}
+
+    # ------------------------------------------------------------------
+    # The recommendation ledger
+    # ------------------------------------------------------------------
+
+    def _ledger_record(self, build: Callable[[], Sequence[RecommendationDraft]], what: str) -> None:
+        """Build drafts and record them. A failure is logged and swallowed, never raised."""
+        ledger = self.recommendation_ledger
+        if ledger is None:
+            return
+        try:
+            drafts = build()
+            if drafts:
+                ledger.record(drafts)
+        except Exception as exc:  # noqa: BLE001 - the ledger must never fail a run
+            logger.warning(
+                "the recommendation ledger could not record %s: %s", what, type(exc).__name__
+            )
+
+    def _scorer_identity(self) -> tuple[str | None, str | None, str | None]:
+        """`(scorer_version, model, provider)` of the scorer, as far as it says."""
+        scorer = self.scorer
+        version = getattr(scorer, "version", None)
+        identity = getattr(scorer, "model_identity", None)
+        provider, model = identity if isinstance(identity, tuple) else (None, None)
+        if not isinstance(version, str):
+            version = type(scorer).__name__
+        return version, model, provider
+
+    @staticmethod
+    def _ledger_context(
+        state: JobSearchState, config: RunnableConfig | None
+    ) -> tuple[UUID, UUID | None, str | None]:
+        """`(user_id, workflow_id, actor_id)` a recommendation is recorded under."""
+        user_id = _require_uuid(state.get("user_id"), "user_id")
+        configurable = (config or {}).get("configurable") or {}
+        raw_workflow_id = configurable.get("workflow_id")
+        workflow_id = UUID(str(raw_workflow_id)) if raw_workflow_id else None
+        actor = configurable.get("actor_id")
+        return user_id, workflow_id, str(actor) if actor else None
+
+    def _posting_drafts(
+        self,
+        state: JobSearchState,
+        shortlist: Sequence[dict[str, Any]],
+        config: RunnableConfig | None,
+    ) -> list[RecommendationDraft]:
+        """One draft per ranked posting: its verdict, score, evidence and gaps.
+
+        The reasoning summary is composed here from numbers and component
+        names; no posting text goes into it. Missing requirements are short
+        phrases the ledger cuts and redacts.
+        """
+        user_id, workflow_id, actor_id = self._ledger_context(state, config)
+        profile = _require_profile(state)
+        ranked = _load(ScoredPosting, state.get("ranked_postings"))
+        checks = {
+            check.dedupe_key: check for check in _load(EvidenceCheck, state.get("evidence_checks"))
+        }
+        shortlisted = {entry.evidence.dedupe_key for entry in _load(ShortlistEntry, shortlist)}
+        stored = {
+            item.dedupe_key: item.job_posting_id
+            for item in _load(PersistedPosting, state.get("persisted_postings"))
+        }
+        scorer_version, model, provider = self._scorer_identity()
+        drafts: list[RecommendationDraft] = []
+        for item in ranked:
+            posting = item.posting
+            match = item.match
+            check = checks.get(posting.dedupe_key)
+            if match is not None:
+                band = match.recommendation
+            elif posting.dedupe_key in shortlisted:
+                band = Recommendation.APPLY
+            else:
+                band = Recommendation.SKIP
+            components = dict(match.components if match is not None else item.components)
+            evidence_ids = [ref.ref for ref in (check.citations if check else ())]
+            missing: list[str] = []
+            if match is not None:
+                evidence_ids.extend(req.evidence_id for req in match.matched_requirements)
+                missing = [req.requirement for req in match.missing_requirements]
+            covered = len(match.matched_requirements) if match is not None else 0
+            parts = ", ".join(f"{name} {value:.2f}" for name, value in sorted(components.items()))
+            reasoning = (
+                f"{band.value} at {item.score:.2f}"
+                + (f" ({parts})" if parts else "")
+                + f"; {covered} requirement(s) covered, {len(missing)} missing"
+                + (
+                    f"; grounded in {len(check.citations)} evidence chunk(s)"
+                    if check is not None and check.grounded
+                    else "; not grounded in the candidate's evidence"
+                )
+            )
+            drafts.append(
+                RecommendationDraft(
+                    user_id=user_id,
+                    actor_id=actor_id,
+                    workflow_id=workflow_id,
+                    kind=kind_for_band(band),
+                    subject_key=posting.dedupe_key,
+                    job_posting_id=stored.get(posting.posting_key),
+                    posting_key=posting.posting_key,
+                    band=band,
+                    score=item.score,
+                    components=components,
+                    reasoning_summary=reasoning,
+                    evidence_ids=tuple(evidence_ids),
+                    missing_requirements=tuple(missing),
+                    scorer_version=scorer_version,
+                    profile_version=profile.profile_version,
+                    model=model,
+                    provider=provider,
+                    board=posting.board,
+                    source=posting.source,
+                    company=posting.company,
+                )
+            )
+        return drafts
+
+    def _proposal_drafts(
+        self,
+        state: JobSearchState,
+        intents: Sequence[ActionIntent],
+        config: RunnableConfig | None,
+    ) -> list[RecommendationDraft]:
+        """A draft per follow-up, reply or prep action about to be put to the user.
+
+        A submission is not a new recommendation: it acts on the posting's
+        verdict, recorded at the shortlist. The reasoning is composed from
+        the action's structured fields only -- never its subject or body.
+        """
+        user_id, workflow_id, actor_id = self._ledger_context(state, config)
+        profile = state.get("search_profile") or {}
+        profile_version = profile.get("profile_version") if isinstance(profile, dict) else None
+        drafts: list[RecommendationDraft] = []
+        for intent in intents:
+            kind = ledger_kind_for(intent)
+            if kind is None or kind in (
+                RecommendationKind.APPLY,
+                RecommendationKind.MAYBE,
+                RecommendationKind.SKIP,
+            ):
+                continue
+            payload = intent.payload
+            raw_application = payload.get("application_id")
+            try:
+                application_id = UUID(str(raw_application)) if raw_application else None
+            except ValueError:
+                application_id = None
+            if kind is RecommendationKind.FOLLOW_UP:
+                reasoning = (
+                    f"follow-up due: {payload.get('kind') or 'reminder'}, "
+                    f"unmet condition {payload.get('unmet_condition') or 'unknown'}"
+                )
+            elif kind is RecommendationKind.REPLY:
+                reasoning = (
+                    f"reply owed to a {payload.get('classification') or 'recruiter'} message"
+                )
+            else:
+                reasoning = (
+                    f"{payload.get(PAYLOAD_ROLE) or 'interview'} calendar block "
+                    f"({intent.kind.value})"
+                )
+            evidence = payload.get(PAYLOAD_EVIDENCE_IDS) or ()
+            drafts.append(
+                RecommendationDraft(
+                    user_id=user_id,
+                    actor_id=actor_id,
+                    workflow_id=workflow_id,
+                    kind=kind,
+                    subject_key=intent.idempotency_key,
+                    application_id=application_id,
+                    action_id=intent.action_id,
+                    reasoning_summary=reasoning,
+                    evidence_ids=tuple(str(item) for item in evidence),
+                    profile_version=profile_version if isinstance(profile_version, int) else None,
+                )
+            )
+        return drafts
+
+    def _ledger_decisions(
+        self,
+        state: JobSearchState,
+        intents: Sequence[ActionIntent],
+        requests: dict[UUID, ApprovalRequest],
+        decisions: dict[UUID, ApprovalDecision],
+        receipts: Sequence[ActionReceipt],
+    ) -> None:
+        """Record what became of each recommended action this execution pass answered."""
+        ledger = self.recommendation_ledger
+        if ledger is None:
+            return
+        try:
+            user_id = _require_uuid(state.get("user_id"), "user_id")
+            ran = {receipt.action_id for receipt in receipts if receipt.ok}
+            records: list[ActionDecision] = []
+            for intent in intents:
+                kind = ledger_kind_for(intent)
+                decision = decisions.get(intent.action_id)
+                if kind is None or decision is None:
+                    continue
+                if decision.verdict is ApprovalVerdict.APPROVED:
+                    verdict = DecisionKind.ACCEPTED
+                elif decision.verdict is ApprovalVerdict.REJECTED:
+                    verdict = (
+                        DecisionKind.EXPIRED
+                        if decision.decided_by == APPROVAL_EXPIRY_ACTOR
+                        else DecisionKind.REJECTED
+                    )
+                else:
+                    continue
+                request = requests.get(intent.action_id)
+                raw_application = intent.payload.get("application_id")
+                try:
+                    application_id = UUID(str(raw_application)) if raw_application else None
+                except ValueError:
+                    application_id = None
+                records.append(
+                    ActionDecision(
+                        user_id=user_id,
+                        action_id=intent.action_id,
+                        kind=kind,
+                        decision=verdict,
+                        approval_id=(
+                            decision.request_id
+                            or (request.request_id if request is not None else None)
+                        ),
+                        executed=intent.action_id in ran,
+                        decided_by=decision.decided_by,
+                        decided_at=decision.decided_at,
+                        subject_key=(
+                            str(intent.payload.get("dedupe_key"))
+                            if intent.payload.get("dedupe_key")
+                            else None
+                        ),
+                        application_id=application_id,
+                    )
+                )
+            if records:
+                ledger.record_action_decisions(records)
+        except Exception as exc:  # noqa: BLE001 - the ledger must never fail a run
+            logger.warning(
+                "the recommendation ledger could not record decisions: %s", type(exc).__name__
+            )
 
     # ------------------------------------------------------------------
     # Application nodes
@@ -1667,7 +1957,9 @@ class JobSearchGraph:
             "approval_stage": STAGE_SUBMISSION,
         }
 
-    def request_approval(self, state: JobSearchState) -> dict[str, Any]:
+    def request_approval(
+        self, state: JobSearchState, config: RunnableConfig | None = None
+    ) -> dict[str, Any]:
         """Raise an `ApprovalRequest` for every action about to leave the system.
 
         Runs immediately before the interrupt and does nothing else, because
@@ -1681,12 +1973,19 @@ class JobSearchGraph:
         Appended rather than replaced: the node runs twice in a run that also
         answers a recruiter, and the submission's request stays part of the
         audit trail.
+
+        A follow-up, reply or prep action is also a recommendation, and is
+        recorded in the ledger (when one is wired) as it is put to the user.
         """
         intents = _load(ActionIntent, state.get("pending_actions"))
         now = self.clock()
         requests = [
             ApprovalRequest.for_intent(intent, now=now, ttl=self.approval_ttl) for intent in intents
         ]
+        if self.recommendation_ledger is not None:
+            self._ledger_record(
+                lambda: self._proposal_drafts(state, intents, config), "proposed actions"
+            )
         for request in requests:
             logger.info(
                 "approval requested for action %s (%s, risk=%s) on target '%s'; expires %s",
@@ -1812,33 +2111,40 @@ class JobSearchGraph:
         receipts: list[ActionReceipt] = []
         refusals: list[ApprovalRefusal] = []
 
-        for intent in intents:
-            refusal = authorize_execution(
-                intent=intent,
-                request=requests.get(intent.action_id),
-                decision=decisions.get(intent.action_id),
-                now=now,
-            )
-            if refusal is not None:
-                # Logged at warning only when the refusal means the action and
-                # its approval drifted apart; a reviewer saying no is an
-                # ordinary outcome, not an incident.
-                (logger.warning if refusal.suspicious else logger.info)(
-                    "refusing to execute action %s (%s): %s",
-                    intent.action_id,
-                    intent.kind.value,
-                    refusal.detail,
+        try:
+            for intent in intents:
+                refusal = authorize_execution(
+                    intent=intent,
+                    request=requests.get(intent.action_id),
+                    decision=decisions.get(intent.action_id),
+                    now=now,
                 )
-                refusals.append(refusal)
-                continue
+                if refusal is not None:
+                    # Logged at warning only when the refusal means the action and
+                    # its approval drifted apart; a reviewer saying no is an
+                    # ordinary outcome, not an incident.
+                    (logger.warning if refusal.suspicious else logger.info)(
+                        "refusing to execute action %s (%s): %s",
+                        intent.action_id,
+                        intent.kind.value,
+                        refusal.detail,
+                    )
+                    refusals.append(refusal)
+                    continue
 
-            receipt = await self.action_executor.execute(intent, decisions[intent.action_id])
-            # The one point where what an executor did re-enters reasoning
-            # state. A receipt's `detail` is provider-authored text, and from
-            # here it is read by later nodes and may be shown to a model, so it
-            # is redacted before it becomes state rather than only on its way
-            # into a checkpoint.
-            receipts.append(redact(receipt))
+                receipt = await self.action_executor.execute(intent, decisions[intent.action_id])
+                # The one point where what an executor did re-enters reasoning
+                # state. A receipt's `detail` is provider-authored text, and from
+                # here it is read by later nodes and may be shown to a model, so it
+                # is redacted before it becomes state rather than only on its way
+                # into a checkpoint.
+                receipts.append(redact(receipt))
+        finally:
+            # What the user decided about each recommended action, and whether
+            # it then ran -- recorded even when an executor raised, since the
+            # decision was made either way. A recommendation is completed only
+            # by an action that ran.
+            self._ledger_decisions(state, intents, requests, decisions, receipts)
 
         return {
             "action_receipts": [*(state.get("action_receipts") or []), *_dump(receipts)],
@@ -2713,6 +3019,26 @@ class JobSearchGraph:
 # Pure functions, kept out of the node bodies so each rule can be tested on
 # its own and so a node body reads as the sequence of steps it performs.
 # ---------------------------------------------------------------------------
+
+
+def ledger_kind_for(intent: ActionIntent) -> RecommendationKind | None:
+    """The kind of recommendation an action carries out, or `None` if it is not one.
+
+    Read from the node that proposed it (`requested_by`), never from the
+    action's text. A submission acts on a posting's verdict and is marked
+    APPLY here; the ledger finds the verdict by the posting's key, whatever
+    its band. A board move the user requested is not a recommendation.
+    """
+    node = intent.requested_by.rpartition("#")[2]
+    if node == PREPARE_APPLICATION_PACKET and intent.kind is ActionKind.SUBMIT_APPLICATION:
+        return RecommendationKind.APPLY
+    if node == DRAFT_FOLLOW_UP:
+        return RecommendationKind.FOLLOW_UP
+    if node in (HANDLE_RECRUITER_RESPONSE, RECORD_RECRUITER_EVENTS):
+        return RecommendationKind.REPLY
+    if node == PLAN_INTERVIEW_SCHEDULE:
+        return RecommendationKind.PREP
+    return None
 
 
 def _hard_filter_reason(

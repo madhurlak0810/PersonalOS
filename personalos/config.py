@@ -127,6 +127,24 @@ class Settings(BaseSettings):
     # is staged. An event, not a message: nothing is sent anywhere.
     posting_match_digest_seconds: float = 24 * 3600
 
+    # Recommendation ledger (`personalos.persistence.recommendations`): every
+    # verdict a Job Search run makes and every follow-up, reply or prep it
+    # proposes, with what the user decided and what happened afterwards.
+    # `personalos.cli outcomes report` and GET /v1/outcomes/summary read it.
+    recommendation_ledger_enabled: bool = True
+    # A recommendation with no decision this long after it was made is
+    # recorded as ignored.
+    recommendation_decision_window_days: int = 14
+    # A submitted application with no recruiter response this long after it
+    # went in is recorded as `no_response`.
+    outcome_no_response_days: int = 21
+    # Below this many submitted recommendations a rate is shown as "not
+    # enough data", never as a percentage.
+    outcome_min_sample_size: int = 5
+    # How often the ledger's sweep records ignored recommendations and
+    # unanswered applications.
+    recommendation_ledger_sweep_seconds: float = 6 * 3600
+
     # API. Loopback by default. Every route but `/health` needs a bearer token
     # (see `apps.api.auth`); the API refuses to bind a non-loopback address
     # with API_AUTH_ENABLED=false.
@@ -390,6 +408,9 @@ class Settings(BaseSettings):
     retention_drafts_days: int = 180
     retention_retired_evidence_days: int = 30
     retention_closed_postings_days: int = 30
+    # The recommendation ledger: recommendations, decisions and outcomes,
+    # removed whole once the newest row of a correction chain is this old.
+    retention_recommendations_days: int = 730
 
     # Credentials. These name *where* secrets are, never the secrets: refresh
     # tokens, API keys and the OAuth client secret live in the OS keychain
